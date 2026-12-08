@@ -53,10 +53,17 @@ IME 状态通过 `ImmGetDefaultIMEWnd` + `WM_IME_CONTROL`（`IMC_GETOPENSTATUS` 
 需要 Windows + CMake + Visual Studio（MSVC）。cmake 优先取 PATH，其次自动探测 Visual Studio 自带的 CMake。
 
 ```powershell
-script\build.ps1                # Release 构建
-script\build.ps1 -Config Debug  # Debug 构建
-script\build.ps1 -Clean         # 清理后重新构建
-script\build.ps1 -CleanOnly     # 只清理不构建
+script\build.bat                # Release 构建（批处理入口，任何终端可用）
+script\build.bat Debug          # Debug 构建
+script\build.bat -Clean         # 清理后重新构建
+script\build.bat -CleanOnly     # 只清理不构建
+```
+
+或直接调用 PowerShell 脚本（执行策略允许时）：
+
+```powershell
+.\script\build.ps1              # Release 构建
+powershell -ExecutionPolicy Bypass -File script\build.ps1   # 策略受限时
 ```
 
 产物：`bin\<Config>\MushIMTip.exe`
