@@ -17,9 +17,22 @@ struct CaretPos {
     int   height = 0;    // caret height in pixels
 };
 
-// Polls the foreground thread's GUI info. Works across processes as long as
-// the target window belongs to the same desktop and is not elevated above us.
-CaretPos QueryCaretPos();
+// Cheap probe: the system caret of the foreground thread via GetGUIThreadInfo.
+// Works across processes as long as the target window belongs to the same
+// desktop and is not elevated above us. Runs on every poll tick.
+CaretPos QueryCaretPosSystem();
+
+// Expensive probe: cross-process UIA + MSAA fallback. Only call this when
+// ShouldPollRemote() returned true — the calls land in the foreground app's
+// accessibility provider (very expensive for Chromium/Electron apps), so the
+// cadence is gated on input activity.
+CaretPos QueryCaretPosRemote();
+
+// Whether this poll tick should run the expensive remote probe. Fast while
+// the user is typing or just clicked; slow while idle or holding a mouse
+// button (dragging). Foreground switches trigger an immediate probe.
+bool ShouldPollRemote();
+
 ImeState QueryImeState();
 
 } // namespace mushimtip

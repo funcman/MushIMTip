@@ -2,8 +2,10 @@
 
 #include <imm.h>
 
-#include "caret_uia.h"
 #include "caret_msaa.h"
+#include "caret_uia.h"
+#include "debug_log.h"
+#include "input_monitor.h"
 
 // WM_IME_CONTROL query codes. Recent Windows SDKs dropped these legacy
 // constants from imm.h, but the IME window messages still use them.
@@ -17,6 +19,22 @@
 namespace mushimtip {
 
 namespace {
+
+// 远程探测节奏：按键/点击后的短时间内与轮询同速（60ms），其余时间
+// （空闲阅读、按住拖动）降到 300ms，避免持续打扰前台进程的 UI 线程——
+// 跨进程 UIA 查询必须在目标进程里执行，这正是“开了本程序桌面变卡”的根源。
+constexpr DWORD kActiveWindowMs = 600;
+constexpr DWORD kFastIntervalMs = 60;
+constexpr DWORD kSlowIntervalMs = 300;
+
+HWND  g_lastForeground  = nullptr;
+bool  g_forceRemotePoll = false;
+DWORD g_lastRemotePoll  = 0;
+
+// IME 状态短缓存：状态只能被键盘输入或前台切换改变，不需要每轮跨线程查询。
+ImeState g_imeCached           = ImeState::English;
+DWORD    g_imeCachedTick       = 0;
+HWND     g_imeCachedForeground = nullptr;
 
 // Fills gti with the GUI thread info of the thread owning the foreground window.
 bool QueryForegroundGuiInfo(GUITHREADINFO& gti) {
@@ -38,7 +56,7 @@ bool QueryForegroundGuiInfo(GUITHREADINFO& gti) {
 // flag toggles with the caret's blink phase, so an "off" phase is treated
 // as still visible for a grace period (one blink cycle + slack) instead of
 // hiding the tip on every other poll.
-CaretPos QueryCaretPosSystem() {
+CaretPos QueryCaretPosSystemImpl() {
     CaretPos result;
 
     GUITHREADINFO gti;
@@ -73,37 +91,89 @@ CaretPos QueryCaretPosSystem() {
 
 } // namespace
 
-CaretPos QueryCaretPos() {
-    CaretPos caret = QueryCaretPosSystem();
-    if (!caret.valid)
-        QueryCaretPosUia(caret);
-    if (!caret.valid)
-        QueryCaretPosMsaa(caret);
+CaretPos QueryCaretPosSystem() {
+    return QueryCaretPosSystemImpl();
+}
+
+bool ShouldPollRemote() {
+    // 前台变化：立刻探测一次，并丢弃旧会话（焦点事件偶尔会晚到）。
+    const HWND fg = GetForegroundWindow();
+    if (fg != g_lastForeground) {
+        g_lastForeground = fg;
+        InvalidateUiaSession();
+        g_forceRemotePoll = true;
+    }
+
+    const DWORD now = GetTickCount();
+    const bool recentlyTyped   = now - input_monitor::LastKeyboardTick() < kActiveWindowMs;
+    const bool recentlyClicked = now - input_monitor::LastClickTick()   < kActiveWindowMs &&
+                                 !input_monitor::MouseButtonsHeld();
+    const bool active   = recentlyTyped || recentlyClicked;
+    const DWORD interval = active ? kFastIntervalMs : kSlowIntervalMs;
+
+    if (g_forceRemotePoll || now - g_lastRemotePoll >= interval) {
+        g_lastRemotePoll = now;
+        g_forceRemotePoll = false;
+        return true;
+    }
+    return false;
+}
+
+CaretPos QueryCaretPosRemote() {
+    UiaProbe probe;
+    QueryCaretPosUia(probe); // false 只表示 UIA 不可用，probe 内仍有结论
+    if (probe.sessionBad)
+        InvalidateUiaSession();
+    if (probe.caretFound) {
+        DebugLog(L"[remote] uia caret x=%ld y=%ld h=%ld",
+                 probe.caret.anchor.x, probe.caret.anchor.y, probe.caret.height);
+        return probe.caret;
+    }
+
+    // UIA 没有给出光标时才尝试 MSAA。若 UIA 给出了焦点元素矩形，用它拦截
+    // 过期/伪造的光标坐标（典型：Chromium 的伪光标停在上一个控件的位置，
+    // 焦点移到侧边栏后提示却留在编辑器里——正是 VS Code 里“明显跑偏”的来源）。
+    CaretPos caret;
+    if (QueryCaretPosMsaa(caret, probe.focusedRectKnown ? &probe.focusedRect : nullptr))
+        return caret;
     return caret;
 }
 
 ImeState QueryImeState() {
-    HWND hwndTarget = nullptr;
+    const DWORD now = GetTickCount();
+    const HWND fg = GetForegroundWindow();
+    if (fg != g_imeCachedForeground) {
+        g_imeCachedForeground = fg;
+        g_imeCachedTick = 0; // 换前台立即重新查询
+    }
+    if (now - g_imeCachedTick < 100)
+        return g_imeCached;
 
+    ImeState state = ImeState::English;
+
+    HWND hwndTarget = nullptr;
     GUITHREADINFO gti;
     if (QueryForegroundGuiInfo(gti))
         hwndTarget = gti.hwndFocus ? gti.hwndFocus : gti.hwndActive;
     if (!hwndTarget)
         hwndTarget = GetForegroundWindow();
-    if (!hwndTarget)
-        return ImeState::English;
 
-    // The default IME window handles WM_IME_CONTROL queries for the thread.
-    // A null window means the keyboard layout has no IME (e.g. plain US).
-    HWND hwndIme = ImmGetDefaultIMEWnd(hwndTarget);
-    if (!hwndIme)
-        return ImeState::English;
+    if (hwndTarget) {
+        // The default IME window handles WM_IME_CONTROL queries for the thread.
+        // A null window means the keyboard layout has no IME (e.g. plain US).
+        HWND hwndIme = ImmGetDefaultIMEWnd(hwndTarget);
+        if (hwndIme) {
+            if (SendMessageW(hwndIme, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0)) {
+                LRESULT mode = SendMessageW(hwndIme, WM_IME_CONTROL, IMC_GETCONVERSIONMODE, 0);
+                if (mode & IME_CMODE_NATIVE)
+                    state = ImeState::Chinese;
+            }
+        }
+    }
 
-    if (!SendMessageW(hwndIme, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0))
-        return ImeState::English;
-
-    LRESULT mode = SendMessageW(hwndIme, WM_IME_CONTROL, IMC_GETCONVERSIONMODE, 0);
-    return (mode & IME_CMODE_NATIVE) ? ImeState::Chinese : ImeState::English;
+    g_imeCached     = state;
+    g_imeCachedTick = now;
+    return state;
 }
 
 } // namespace mushimtip

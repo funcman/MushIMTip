@@ -41,6 +41,8 @@ add_executable(MushIMTip WIN32
 	src/ime.cpp
 	src/caret_uia.cpp
 	src/caret_msaa.cpp
+	src/input_monitor.cpp
+	src/debug_log.cpp
 	src/config.cpp
 	src/settings_dialog.cpp
 	src/tip_window.cpp

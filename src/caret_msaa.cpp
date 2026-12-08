@@ -2,6 +2,8 @@
 
 #include <oleacc.h>
 
+#include "debug_log.h"
+
 namespace mushimtip {
 
 namespace {
@@ -49,9 +51,41 @@ bool ReadCaretLocation(HWND hwnd, RECT& rect) {
     return true;
 }
 
+// Sanity check mirroring the UIA one: reject rects that are not a plausible
+// line-sized caret inside the container.
+bool PlausibleCaretRect(const RECT& rect, const RECT* container) {
+    const LONG height = rect.bottom - rect.top;
+    if (height <= 0 || height > 400)
+        return false;
+    if (!container)
+        return true;
+    if (container->right <= container->left || container->bottom <= container->top)
+        return true;
+    const LONG margin = height * 2 < 120 ? 120 : height * 2;
+    return rect.left   >= container->left   - margin &&
+           rect.top    >= container->top    - margin &&
+           rect.right  <= container->right  + margin &&
+           rect.bottom <= container->bottom + margin;
+}
+
+// Client area of hwnd in screen coordinates (fallback container).
+bool ClientRectOnScreen(HWND hwnd, RECT& rect) {
+    RECT rcClient{};
+    if (!GetClientRect(hwnd, &rcClient))
+        return false;
+    if (rcClient.right <= rcClient.left || rcClient.bottom <= rcClient.top)
+        return false;
+    POINT tl{ rcClient.left, rcClient.top };
+    POINT br{ rcClient.right, rcClient.bottom };
+    if (!ClientToScreen(hwnd, &tl) || !ClientToScreen(hwnd, &br))
+        return false;
+    rect = RECT{ tl.x, tl.y, br.x, br.y };
+    return true;
+}
+
 } // namespace
 
-bool QueryCaretPosMsaa(CaretPos& caret) {
+bool QueryCaretPosMsaa(CaretPos& caret, const RECT* containerRect) {
     HWND hwnd = nullptr;
     if (!QueryCaretOwner(hwnd))
         return false;
@@ -59,6 +93,17 @@ bool QueryCaretPosMsaa(CaretPos& caret) {
     RECT rect{};
     if (!ReadCaretLocation(hwnd, rect))
         return false;
+
+    RECT fallbackContainer{};
+    const RECT* container = containerRect;
+    if (!container && ClientRectOnScreen(hwnd, fallbackContainer))
+        container = &fallbackContainer;
+
+    if (!PlausibleCaretRect(rect, container)) {
+        DebugLog(L"[msaa] caret rect rejected: l=%ld t=%ld r=%ld b=%ld",
+                 rect.left, rect.top, rect.right, rect.bottom);
+        return false;
+    }
 
     caret.valid    = true;
     caret.anchor.x = rect.left;

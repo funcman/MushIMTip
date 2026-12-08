@@ -5,7 +5,9 @@
 #include <iterator>
 
 #include "config.h"
+#include "debug_log.h"
 #include "ime.h"
+#include "input_monitor.h"
 #include "settings_dialog.h"
 #include "tip_window.h"
 
@@ -146,13 +148,24 @@ void Poll() {
         return;
     }
 
-    CaretPos caret = QueryCaretPos();
-    if (!caret.valid) {
-        g_tip.Hide();
+    // 廉价通道：系统光标（GetGUIThreadInfo），每轮都查。
+    if (CaretPos caret = QueryCaretPosSystem(); caret.valid) {
+        g_tip.ShowState(QueryImeState(), caret);
         return;
     }
 
-    g_tip.ShowState(QueryImeState(), caret);
+    // 昂贵通道：跨进程 UIA/MSAA。两次探测之间保持现状——既不打扰前台
+    // 进程，也让已显示的提示不至于闪烁。
+    if (!ShouldPollRemote())
+        return;
+
+    if (CaretPos caret = QueryCaretPosRemote(); caret.valid) {
+        g_tip.ShowState(QueryImeState(), caret);
+        DebugLog(L"[poll] remote caret x=%ld y=%ld h=%d",
+                 caret.anchor.x, caret.anchor.y, caret.height);
+    } else {
+        g_tip.Hide();
+    }
 }
 
 // --------------------------------------------------------------- menu
@@ -222,6 +235,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 // ------------------------------------------------------------- entry
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
+    DebugLogInit();
     EnableDpiAwareness();
 
     // UI Automation fallback needs COM on this thread.
@@ -237,6 +251,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     g_hInstance = hInstance;
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+    // 键盘/鼠标活动时间戳：驱动远程探测的自适应节奏。
+    input_monitor::Start();
 
     g_config  = LoadConfig();
     g_enabled = g_config.followCaret;

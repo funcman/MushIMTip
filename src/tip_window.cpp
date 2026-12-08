@@ -254,13 +254,26 @@ void TipWindow::ShowState(ImeState state, const CaretPos& caret) {
     if (EnsureBuffers(w, h) && stateChanged)
         Render();
 
-    SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, w, h,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // 位置与尺寸都没变且已在显示时，跳过 SetWindowPos：重复调用会反复
+    // 触发置顶窗口的 Z 序运算，拖动其他窗口时造成全局卡顿。
+    const bool positionChanged =
+        x != m_lastX || y != m_lastY || w != m_lastW || h != m_lastH;
+    if (!m_visible || positionChanged) {
+        SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, w, h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        m_lastX = x;
+        m_lastY = y;
+        m_lastW = w;
+        m_lastH = h;
+        m_visible = true;
+    }
 }
 
 void TipWindow::Hide() {
-    if (m_hwnd)
+    if (m_hwnd && m_visible) {
         ShowWindow(m_hwnd, SW_HIDE);
+        m_visible = false;
+    }
 }
 
 LRESULT CALLBACK TipWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -292,6 +305,11 @@ LRESULT TipWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                      suggested->right - suggested->left,
                      suggested->bottom - suggested->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
+        // 让下一次 ShowState 无条件重新定位（缓存的位置已失效）。
+        m_lastX = INT_MIN;
+        m_lastY = INT_MIN;
+        m_lastW = INT_MIN;
+        m_lastH = INT_MIN;
         return 0;
     }
     }

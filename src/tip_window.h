@@ -2,6 +2,8 @@
 
 #include <Windows.h>
 
+#include <climits>
+
 #include "config.h"
 #include "ime.h"
 
@@ -63,6 +65,14 @@ private:
     void*    m_bits = nullptr;
     int      m_bufW = 0;
     int      m_bufH = 0;
+
+    // 窗口当前展示状态：位置不变时跳过 SetWindowPos/ShowWindow，
+    // 避免每 60ms 重复触发置顶窗口的 Z 序运算（会拖累桌面拖动的流畅度）。
+    bool m_visible = false;
+    int  m_lastX = INT_MIN;
+    int  m_lastY = INT_MIN;
+    int  m_lastW = INT_MIN;
+    int  m_lastH = INT_MIN;
 };
 
 } // namespace mushimtip

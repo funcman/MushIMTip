@@ -14,21 +14,38 @@
 
 ## 实现原理
 
-每 60ms 轮询一次，光标位置按以下顺序逐级回退检测（前一个拿不到就用下一个）：
+主循环每 60ms 一轮，按输入活动自适应调节跨进程查询的频率（此前无条件的全速轮询是「开启后桌面变卡」的根源——跨进程 UIA 查询会在前台程序的辅助功能线程里执行，持续轮询等于持续打扰它）：
+
+- **廉价通道**：系统光标（`GetGUIThreadInfo`），每轮都查，不受节流影响
+- **昂贵通道**：UIA / MSAA 回退，按节奏节流——
+  - 按键或鼠标点击后 600ms 内：与轮询同速（60ms），保证跟手
+  - 其余空闲时间：300ms 一次
+  - 按住鼠标按键期间（拖动窗口、拖选文本）：保持慢速，避免与前台程序的拖动模态循环抢 CPU
+  - 前台窗口切换：立即探测一次
+- 键盘/鼠标活动时间戳由 `input_monitor` 的低级钩子在独立线程记录（钩子回调只写一个时间戳，不阻塞系统输入）
+- IME 状态查询带 100ms 短缓存；提示窗位置尺寸不变时跳过 `SetWindowPos`（避免每轮重复触发置顶窗口的 Z 序运算）
+
+光标位置按以下顺序逐级回退检测（前一个拿不到就用下一个）：
 
 1. **系统光标**（`GetGUIThreadInfo` → `hwndCaret` / `rcCaret`）：传统 Win32 控件。`GUI_CARETBLINKING` 标志随闪烁相位开合，因此加了一个闪烁周期的宽限期，避免提示跟着光标一起闪
-2. **UI Automation**（`TextPattern2::GetCaretRange` + 包围矩形）：Chrome/Edge/Electron、新版记事本、WPF 等自绘光标的应用
+2. **UI Automation**（`TextPattern2::GetCaretRange` + 包围矩形；不支持 TextPattern2 的 provider 回退到「选区 → 字符展开」）：Chrome/Edge/Electron、新版记事本、WPF 等自绘光标的应用
+   - 焦点元素与 TextPattern 做**会话缓存**，只在焦点变化（UIA focus-changed 事件携带的元素，或前台切换）时重建，而不是每轮重新解析——把每轮的跨进程调用从 4-6 次降到 2 次
+   - 焦点变化事件的 sender 元素比 `GetFocusedElement` 更可靠（后者在部分 Chromium 应用上只返回顶层窗口元素）
 3. **MSAA**（`AccessibleObjectFromWindow` + `OBJID_CARET` + `accLocation`）：只走 MSAA 辅助功能通道的老牌应用
+
+定位结果带**合法性校验**：光标矩形必须是行高尺寸、且大致落在焦点元素（或焦点窗口客户区）范围内。范围外的坐标视为过期/伪造数据（典型：Chromium 伪光标停在上一个控件位置），直接丢弃而不显示——宁可隐藏也不跑偏。
 
 IME 状态通过 `ImmGetDefaultIMEWnd` + `WM_IME_CONTROL`（`IMC_GETOPENSTATUS` / `IMC_GETCONVERSIONMODE`）查询；无 IME 的键盘布局（如纯英文）显示「英」。
 
 提示窗为置顶、不可激活、点击穿透的分层（`WS_EX_LAYERED`）小窗，逐像素透明渲染：圆角背景半透明（约 70% 不透明度），文字与边框保持清晰，贴近屏幕边缘时自动翻转到光标另一侧。
 
+诊断日志（可选）：启动前设置环境变量 `MUSHIMTIP_LOG=1`，或在 exe 旁边放一个名为 `MushIMTip.log.on` 的空文件；日志写在 exe 旁边的 `MushIMTip.log`。
+
 已知限制：
 
 - 对以更高权限（管理员）运行的目标进程，跨进程查询会被拒绝，提示自动隐藏
 - TSF（`ITfContextView::GetTextExt`）只能查询调用线程自身的上下文，跨进程不可用，故未采用
-- 个别完全自绘且不暴露任何辅助功能接口的控件（如某些 IM 输入框）无法定位光标
+- **Chromium/Electron 应用（Chrome、VS Code 等）**：其 web 内容树默认不对普通客户端开放——原生 UIA 客户端的 `GetFocusedElement` 只能拿到顶层窗口元素（无 TextPattern），焦点事件也只报窗口级，MSAA 树已在新版 Chromium 中移除。因此这类应用里提示会保持隐藏（不会像旧版那样显示在过期位置）。若需要支持，可行的方向是为目标应用写扩展主动上报光标位置，或等待 Chromium 改进原生 UIA 客户端的焦点解析
 
 ## 构建
 
@@ -46,7 +63,7 @@ script\build.ps1 -CleanOnly     # 只清理不构建
 ## 目录结构
 
 ```
-src/      源代码（main / tip_window / ime / caret_uia / caret_msaa / config / settings_dialog）
+src/      源代码（main / ime / caret_uia / caret_msaa / input_monitor / debug_log / config / settings_dialog / tip_window）
 script/   构建脚本
 build/    CMake 构建目录（git 忽略）
 bin/      构建产物（git 忽略）
