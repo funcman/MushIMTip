@@ -32,6 +32,16 @@ UINT      g_taskbarCreated = 0;
 TipWindow g_tip;
 Config    g_config;
 bool      g_enabled = true;
+bool      g_menuOpen = false;
+bool      g_pollInProgress = false;
+bool      g_shuttingDown = false;
+
+// COM 调用可能泵送消息；用作用域保护避免定时器重入后释放外层仍在使用的会话。
+class PollScope {
+public:
+    PollScope() { g_pollInProgress = true; }
+    ~PollScope() { g_pollInProgress = false; }
+};
 
 // ---------------------------------------------------------------- DPI
 
@@ -143,6 +153,11 @@ void TrayRemove() {
 // ------------------------------------------------------------- polling
 
 void Poll() {
+    // KillTimer 不会删除已排队的 WM_TIMER，菜单期间仍需显式跳过。
+    if (g_menuOpen || g_pollInProgress || g_shuttingDown || IsSettingsDialogOpen())
+        return;
+    PollScope pollScope;
+
     // helper 共享输入活动时间戳（helper 据此 60/300ms 节流）。
     PublishCaretHelperActivity();
 
@@ -174,6 +189,10 @@ void Poll() {
 // --------------------------------------------------------------- menu
 
 void ShowTrayMenu() {
+    if (g_menuOpen || g_shuttingDown)
+        return;
+
+    DebugLog(L"[menu] ShowTrayMenu enter, hwndMsg=%p", (void*)g_hwndMsg);
     HMENU menu = CreatePopupMenu();
     if (!menu)
         return;
@@ -185,11 +204,27 @@ void ShowTrayMenu() {
     POINT pt;
     GetCursorPos(&pt);
 
-    // Required so the menu dismisses when clicking elsewhere.
+    // 菜单的模态循环仍会分发消息，暂停轮询并屏蔽重复的托盘回调。
+    g_menuOpen = true;
+    KillTimer(g_hwndMsg, kTimerId);
+    g_tip.Hide();
+
+    // SetForegroundWindow 需要真实（可激活的）窗口；主窗口现在是隐藏的
+    // 普通顶层窗口，具备激活能力。
     SetForegroundWindow(g_hwndMsg);
-    TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_hwndMsg, nullptr);
+    const UINT command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                                       pt.x, pt.y, 0, g_hwndMsg, nullptr);
+    DebugLog(L"[menu] TrackPopupMenu returned");
     PostMessageW(g_hwndMsg, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    g_menuOpen = false;
+
+    // 退出会销毁窗口；命令必须在菜单清理后再交给外层消息循环执行。
+    if (!g_shuttingDown) {
+        if (command != 0)
+            PostMessageW(g_hwndMsg, WM_COMMAND, command, 0);
+        SetTimer(g_hwndMsg, kTimerId, kPollIntervalMs, nullptr);
+    }
 }
 
 // ---------------------------------------------------------- window proc
@@ -224,6 +259,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         break;
 
     case WM_DESTROY:
+        g_shuttingDown = true;
         KillTimer(hwnd, kTimerId);
         TrayRemove();
         StopCaretHelper();
@@ -277,9 +313,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     if (!RegisterClassExW(&wc))
         return 1;
 
+    // 主窗口用普通隐藏窗口而非 message-only（HWND_MESSAGE）：
+    // message-only 窗口不能 SetForegroundWindow / 接收激活，导致托盘菜单
+    // 无法以前台状态弹出（瞬间消失）、菜单项点击无效。隐藏窗口不显示、
+    // 无任务栏按钮，但具备完整的窗口交互能力。
     g_hwndMsg = CreateWindowExW(0, kClassName, kAppName, 0,
                                 0, 0, 0, 0,
-                                HWND_MESSAGE, nullptr, hInstance, nullptr);
+                                nullptr, nullptr, hInstance, nullptr);
     if (!g_hwndMsg)
         return 1;
 

@@ -294,4 +294,8 @@ void ShowSettingsDialog(HINSTANCE hInstance, HWND owner,
         ShowWindow(s_hwnd, SW_SHOW);
 }
 
+bool IsSettingsDialogOpen() {
+    return s_hwnd != nullptr;
+}
+
 } // namespace mushimtip
