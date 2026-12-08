@@ -2,6 +2,7 @@
 
 #include <imm.h>
 
+#include "caret_helper.h"
 #include "caret_msaa.h"
 #include "caret_uia.h"
 #include "debug_log.h"
@@ -30,6 +31,9 @@ constexpr DWORD kSlowIntervalMs = 300;
 HWND  g_lastForeground  = nullptr;
 bool  g_forceRemotePoll = false;
 DWORD g_lastRemotePoll  = 0;
+
+// pwsh helper 通道（生命周期由 main 通过 Start/StopCaretHelper 控制）。
+CaretHelper g_helper;
 
 // IME 状态短缓存：状态只能被键盘输入或前台切换改变，不需要每轮跨线程查询。
 ImeState g_imeCached           = ImeState::English;
@@ -95,6 +99,17 @@ CaretPos QueryCaretPosSystem() {
     return QueryCaretPosSystemImpl();
 }
 
+void StartCaretHelper() { g_helper.Start(); }
+void StopCaretHelper() { g_helper.Stop(); }
+
+// 每个 Poll tick 把输入活动时间戳共享给 helper（helper 据此节流）。
+// 必须无条件调用：系统光标有效时 ShouldPollRemote 不会执行。
+void PublishCaretHelperActivity() {
+    g_helper.PublishActivity(input_monitor::LastKeyboardTick(),
+                             input_monitor::LastClickTick(),
+                             input_monitor::MouseButtonsHeld());
+}
+
 bool ShouldPollRemote() {
     // 前台变化：立刻探测一次，并丢弃旧会话（焦点事件偶尔会晚到）。
     const HWND fg = GetForegroundWindow();
@@ -130,10 +145,17 @@ CaretPos QueryCaretPosRemote() {
         return probe.caret;
     }
 
+    // helper 通道（pwsh 探测进程，经共享内存）：Chromium 系应用的 web 光标树
+    // 只对 pwsh 宿主下发（详见 NOTES.md），helper 是这些应用唯一可用的通道。
+    // 放在 MSAA 之前——Chromium 的 MSAA OBJID_CARET 会返回过期伪光标坐标，
+    // 正是最初“提示跑偏”的来源；MSAA 仅作为 helper 不可用时的最后回退。
+    CaretPos caret;
+    if (g_helper.ReadSharedCaret(caret))
+        return caret;
+
     // UIA 没有给出光标时才尝试 MSAA。若 UIA 给出了焦点元素矩形，用它拦截
     // 过期/伪造的光标坐标（典型：Chromium 的伪光标停在上一个控件的位置，
-    // 焦点移到侧边栏后提示却留在编辑器里——正是 VS Code 里“明显跑偏”的来源）。
-    CaretPos caret;
+    // 焦点移到侧边栏后提示却留在编辑器里）。
     if (QueryCaretPosMsaa(caret, probe.focusedRectKnown ? &probe.focusedRect : nullptr))
         return caret;
     return caret;

@@ -300,6 +300,9 @@ bool PlausibleCaretRect(const RECT& rect, const RECT* container) {
     const LONG height = rect.bottom - rect.top;
     if (height <= 0 || height > 400)
         return false;
+    // 最小化窗口的 rcCaret/光标矩形会落在屏幕外（典型 x=-32000），直接拒绝。
+    if (MonitorFromPoint(POINT{ rect.left, rect.top }, MONITOR_DEFAULTTONULL) == nullptr)
+        return false;
     if (!container)
         return true;
     if (container->right <= container->left || container->bottom <= container->top)

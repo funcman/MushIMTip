@@ -143,6 +143,9 @@ void TrayRemove() {
 // ------------------------------------------------------------- polling
 
 void Poll() {
+    // helper 共享输入活动时间戳（helper 据此 60/300ms 节流）。
+    PublishCaretHelperActivity();
+
     if (!g_enabled) {
         g_tip.Hide();
         return;
@@ -223,6 +226,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     case WM_DESTROY:
         KillTimer(hwnd, kTimerId);
         TrayRemove();
+        StopCaretHelper();
         g_tip.Destroy();
         PostQuitMessage(0);
         return 0;
@@ -254,6 +258,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     // 键盘/鼠标活动时间戳：驱动远程探测的自适应节奏。
     input_monitor::Start();
+
+    // pwsh helper 通道（Chromium 系应用的 web 光标，见 caret_helper.h）。
+    StartCaretHelper();
 
     g_config  = LoadConfig();
     g_enabled = g_config.followCaret;

@@ -41,11 +41,19 @@ add_executable(MushIMTip WIN32
 	src/ime.cpp
 	src/caret_uia.cpp
 	src/caret_msaa.cpp
+	src/caret_helper.cpp
 	src/input_monitor.cpp
 	src/debug_log.cpp
 	src/config.cpp
 	src/settings_dialog.cpp
 	src/tip_window.cpp
+)
+
+# helper.ps1 随 exe 部署（caret_helper 运行时在 exe 旁查找）。
+add_custom_command(TARGET MushIMTip POST_BUILD
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different
+		${MUSHIMTIP_ROOT}/script/helper.ps1
+		$<TARGET_FILE_DIR:MushIMTip>/helper.ps1
 )
 
 target_compile_definitions(MushIMTip PRIVATE

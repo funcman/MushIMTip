@@ -31,7 +31,8 @@
 2. **UI Automation**（`TextPattern2::GetCaretRange` + 包围矩形；不支持 TextPattern2 的 provider 回退到「选区 → 字符展开」）：Chrome/Edge/Electron、新版记事本、WPF 等自绘光标的应用
    - 焦点元素与 TextPattern 做**会话缓存**，只在焦点变化（UIA focus-changed 事件携带的元素，或前台切换）时重建，而不是每轮重新解析——把每轮的跨进程调用从 4-6 次降到 2 次
    - 焦点变化事件的 sender 元素比 `GetFocusedElement` 更可靠（后者在部分 Chromium 应用上只返回顶层窗口元素）
-3. **MSAA**（`AccessibleObjectFromWindow` + `OBJID_CARET` + `accLocation`）：只走 MSAA 辅助功能通道的老牌应用
+3. **pwsh 辅助进程**（`script/helper.ps1`，构建时部署到 exe 旁，需 PATH 或 scoop shims 中有 pwsh）：Chromium 系应用的 web 内容树按客户端进程下发，原生 C++ 客户端拿不到；helper 以 pwsh 为宿主用 UIA legacy 平面 API 轮询光标，结果经内存映射文件回传主程序。helper 与主程序共享输入活动时间戳，使用相同的 60/300ms 自适应节流；主程序退出时 helper 自动结束；helper 不可用（无 pwsh 或被目标应用剪枝）时静默跳过
+4. **MSAA**（`AccessibleObjectFromWindow` + `OBJID_CARET` + `accLocation`）：最后的回退通道
 
 定位结果带**合法性校验**：光标矩形必须是行高尺寸、且大致落在焦点元素（或焦点窗口客户区）范围内。范围外的坐标视为过期/伪造数据（典型：Chromium 伪光标停在上一个控件位置），直接丢弃而不显示——宁可隐藏也不跑偏。
 
@@ -45,7 +46,7 @@ IME 状态通过 `ImmGetDefaultIMEWnd` + `WM_IME_CONTROL`（`IMC_GETOPENSTATUS` 
 
 - 对以更高权限（管理员）运行的目标进程，跨进程查询会被拒绝，提示自动隐藏
 - TSF（`ITfContextView::GetTextExt`）只能查询调用线程自身的上下文，跨进程不可用，故未采用
-- **Chromium/Electron 应用（Chrome、VS Code 等）**：其 web 内容树默认不对普通客户端开放——原生 UIA 客户端的 `GetFocusedElement` 只能拿到顶层窗口元素（无 TextPattern），焦点事件也只报窗口级，MSAA 树已在新版 Chromium 中移除。因此这类应用里提示会保持隐藏（不会像旧版那样显示在过期位置）。若需要支持，可行的方向是为目标应用写扩展主动上报光标位置，或等待 Chromium 改进原生 UIA 客户端的焦点解析
+- **Chromium/Electron 应用（Chrome、VS Code 等）**：web 内容树按客户端进程下发，部分环境下原生客户端只能拿到顶层窗口元素。pwsh 辅助进程通道（见上）在这类环境可用时提供光标定位；VS Code 需在设置中开启 `editor.accessibilitySupport: "on"` 才会对客户端开放 web 树。所有通道拿不到光标时提示自动隐藏（不会显示在过期位置）
 
 ## 构建
 
@@ -63,8 +64,8 @@ script\build.ps1 -CleanOnly     # 只清理不构建
 ## 目录结构
 
 ```
-src/      源代码（main / ime / caret_uia / caret_msaa / input_monitor / debug_log / config / settings_dialog / tip_window）
-script/   构建脚本
+src/      源代码（main / ime / caret_uia / caret_msaa / caret_helper / input_monitor / debug_log / config / settings_dialog / tip_window）
+script/   构建脚本与 pwsh 辅助进程脚本（helper.ps1，构建时自动复制到 exe 旁）
 build/    CMake 构建目录（git 忽略）
 bin/      构建产物（git 忽略）
 ```

@@ -35,4 +35,12 @@ bool ShouldPollRemote();
 
 ImeState QueryImeState();
 
+// 光标探测辅助进程（pwsh helper）生命周期，见 caret_helper.h。
+// StartCaretHelper 在入口处调用一次；StopCaretHelper 在退出流程调用。
+void StartCaretHelper();
+void StopCaretHelper();
+
+// 每个 Poll tick 把输入活动时间戳共享给 helper（无条件调用）。
+void PublishCaretHelperActivity();
+
 } // namespace mushimtip

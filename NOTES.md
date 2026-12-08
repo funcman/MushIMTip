@@ -1,6 +1,78 @@
 # 开发备忘 / 调查结论（2026-12-08）
 
-## 本轮修复
+## 第二轮调查（2026-12-08 下午，针对“修复后仍不能正常运转”）
+
+### 症状
+修复提交 fbcb3bb 后：提示窗在几乎所有现代应用里都不显示（记事本/VS Code/Obsidian/
+Windows Terminal 全部无效），比“位置不准”更严重。
+
+### 新证据链（本轮实测）
+1. **现代记事本 RichEditD2DPT 无系统光标**（GetGUIThreadInfo 全线程 hwndCaret=0），
+   也拿不到 TextPattern —— 系统光标与 UIA 通道全部失败。
+2. VS Code 带参数 `--force-renderer-accessibility` 启动后，**web 树对部分客户端
+   物化**：.NET 托管 UIA 客户端能拿到 8 个 TextPattern 元素，焦点元素是
+   `native-edit-context`（带 TextPattern）。
+3. `WM_GETOBJECT(UiaRootObjectId)` 握手对 Electron 无效（树不物化，CPU 不变）。
+4. `--force-renderer-accessibility` 下原生 COM UIA 客户端仍只拿到
+   `Chrome_WidgetWin_1` 顶层元素（GetFocusedElement / ElementFromHandle+遍历 /
+   FindAll(TextPattern) 均如此）；**同一时刻 .NET 托管客户端能拿到
+   native-edit-context**。树是按客户端下发（per-client 剪枝）的。
+5. legacy 平面 API（UIAutomationCoreApi.h）调查：
+   - `UiaNodeFromFocus` 的 `pViewCondition=NULL` 必 AV（0xC0000005）——
+     NOTES 里“无条件必崩”的真正原因是 CacheRequest 形态；给 TrueCondition 不崩。
+   - 返回的 SAFEARRAY 是 **2 维** `[node][prop]`（SDK 头文件未更新），
+     [x,0] 是 VT_I8 打包 runtimeId。
+   - 用 TrueCondition + 正确解码后，原生客户端依然只拿到顶层元素。
+6. **宿主进程是唯一开关**（大量对照实验后）：
+   - pwsh.exe（.NET 11）/ powershell.exe（Framework 4.8）进程内：焦点解析直通
+     web 元素；pwsh 里 raw P/Invoke 全链路（UiaNodeFromFocus → GetSelection →
+     GetBoundingRectangles）**能拿到实时光标矩形**（已验证 l/t/w/h 正确）。
+   - 等价代码在独立 exe（MSVC C++ / csc C# / dotnet C#）里全部被剪枝，
+     无论：STA/MTA、是否加载托管 UIA、程序集版本、manifest supportedOS、
+     进程名（改名 pwsh.exe 无效）、父进程、AppDomain 隔离、焦点事件订阅
+     （事件根本不到达）、消息泵。
+   - AppDomain 实验：同一 exe 内托管客户端也失败 → 与托管初始化无关，纯进程级。
+7. powershell.exe 5.1 能解析到 native-edit-context 但 GetSelection 无矩形；
+   pwsh 全链路有矩形 → helper 宿主应选 pwsh（或继续调 5.1）。
+
+### 结论
+Chromium（本机 VS Code 实测）按客户端进程下发 UIA web 树，判定依据不明
+（非 manifest/非进程名/非托管初始化/非 COM 套间）。**pwsh.exe 宿主是已验证
+可用的全功能客户端**。
+
+### 若采用 helper 进程方案（2026-12-08 下午已实现，状态见下）
+- 实现：src/caret_helper.* + script/helper.ps1（CMake 自动部署到 exe 旁）。
+  - 主程序创建两个共享内存：Activity.MM（lastKeyTick/lastClickTick/heldMask/
+    magic/shutdownFlag/mainPid）与 Caret.MM（magic/helperTick/valid/x/y/h）。
+  - helper（pwsh -NoProfile）经 cmd /c start 分离启动，读 Activity 自适应节流
+    （键入后 600ms 内 60ms、其余 300ms，与主程序一致），raw P/Invoke 全链路
+    （UiaNodeFromFocus→GetSelection→GetBoundingRectangles）查光标写 Caret.MM；
+    主程序退出（pid 消失/shutdownFlag）自动结束。
+  - 主程序检测链顺序：系统光标 → UIA → **helper(MMF)** → MSAA（MSAA 最后，
+    因 Chromium 的 MSAA 伪光标返回过期坐标）。
+  - helper 失效时（valid=0/过期）自动退回原生链路，无副作用。
+- **实测限制（本沙箱内）**：只有 DSH 沙箱进程树的后代 pwsh 能拿到完整 web 树
+  （键入点见下）；MushIMTip 直接子进程、cmd /c start 分离子进程（无论
+  bInheritHandles 真假）一律被剪枝（VS Code 下 GetPatternProvider 返回 S_OK
+  但 pattern=null）。计划任务（完全脱离沙箱树）能拿到焦点元素与 TextPattern
+  但 GetBoundingRectangles 返回空数组（可能是剪枝也可能是选择为空，未定论）。
+- 机制假说：Chromium/UIACore 按客户端进程继承链下发 web 树；特权沿
+  Chromium（DSH harness 即 Electron）→ 子进程传递（可能经句柄继承），独立
+  C++/C# 进程无法获得。**在用户真实桌面（无 DSH）行为未知**——helper 无害
+  （失效即回退），若真实环境对新客户端下发完整树则功能自动生效。
+- 已排除变量：COM 套间（STA/MTA）、托管 UIA 初始化、UIA 程序集版本、
+  manifest supportedOS、进程名（改名 pwsh.exe 无效）、消息泵时机、焦点事件
+  订阅、cmd 分离、句柄继承、AppDomain 隔离。
+- 关键工程结论（对实现有用）：
+  - `UiaNodeFromFocus` 的 `pViewCondition=NULL` 必 AV；必须传 TrueCondition。
+  - 返回 SAFEARRAY 是 2 维 `[node][prop]`（SDK 头未更新），[x,0] 为 VT_I8
+    打包 runtimeId，按 1 维下标读会 AV。
+  - VS Code 需 `editor.accessibilitySupport: "on"`（用户已加入 settings.json）
+    web 树才对客户端物化；`--force-renderer-accessibility` 启动参数等效。
+  - 最小化窗口的光标矩形 x=-32000：PlausibleCaretRect 增加
+    MonitorFromPoint(NULL) 校验拒绝。
+
+## 本轮修复（fbcb3bb，2026-12-08 上午）
 
 ### 1. 开启后桌面卡顿（拖动不流畅）
 旧版每 60ms 无条件发起跨进程 UIA 查询（GetFocusedElement + GetCaretRange +
