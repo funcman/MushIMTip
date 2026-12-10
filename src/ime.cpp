@@ -1,6 +1,7 @@
 #include "ime.h"
 
 #include <imm.h>
+#include <cwchar>
 
 #include "caret_helper.h"
 #include "caret_msaa.h"
@@ -135,6 +136,16 @@ bool ShouldPollRemote() {
 }
 
 CaretPos QueryCaretPosRemote() {
+    // Chromium 统一使用后台探测，避免原生会话缓存与 helper 在不同几何结果间切换。
+    wchar_t foregroundClass[64] = {};
+    const bool chromium = GetClassNameW(GetForegroundWindow(), foregroundClass, 64) > 0 &&
+        std::wcsncmp(foregroundClass, L"Chrome_WidgetWin_", 16) == 0;
+    if (chromium) {
+        CaretPos caret;
+        g_helper.ReadSharedCaret(caret);
+        return caret;
+    }
+
     UiaProbe probe;
     QueryCaretPosUia(probe); // false 只表示 UIA 不可用，probe 内仍有结论
     if (probe.sessionBad)
@@ -145,10 +156,7 @@ CaretPos QueryCaretPosRemote() {
         return probe.caret;
     }
 
-    // helper 通道（pwsh 探测进程，经共享内存）：Chromium 系应用的 web 光标树
-    // 只对 pwsh 宿主下发（详见 NOTES.md），helper 是这些应用唯一可用的通道。
-    // 放在 MSAA 之前——Chromium 的 MSAA OBJID_CARET 会返回过期伪光标坐标，
-    // 正是最初“提示跑偏”的来源；MSAA 仅作为 helper 不可用时的最后回退。
+    // 其他应用在原生 UIA 失败后也可使用后台探测结果。
     CaretPos caret;
     if (g_helper.ReadSharedCaret(caret))
         return caret;

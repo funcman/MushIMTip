@@ -298,7 +298,7 @@ bool ReadRangeRect(IUIAutomationTextRange* range, RECT& rect, bool preferLast) {
 // are rejected here instead of showing the tip in a wildly wrong place.
 bool PlausibleCaretRect(const RECT& rect, const RECT* container) {
     const LONG height = rect.bottom - rect.top;
-    if (height <= 0 || height > 400)
+    if (height < 2 || height > 400)
         return false;
     // 最小化窗口的 rcCaret/光标矩形会落在屏幕外（典型 x=-32000），直接拒绝。
     if (MonitorFromPoint(POINT{ rect.left, rect.top }, MONITOR_DEFAULTTONULL) == nullptr)
@@ -382,10 +382,19 @@ bool QueryViaSelection(IUIAutomationTextPattern* pattern, UiaProbe& probe) {
         return false;
     }
 
+    // 选区矩形不代表活动端光标；真实光标已由前面的 GetCaretRange 路径尝试。
+    int endpointOrder = 0;
+    if (FAILED(range->CompareEndpoints(TextPatternRangeEndpoint_Start, range,
+                                      TextPatternRangeEndpoint_End, &endpointOrder)) ||
+        endpointOrder != 0) {
+        range->Release();
+        return false;
+    }
+
     bool ok = false;
     RECT rect{};
 
-    // Non-degenerate selection or a provider that does report caret rects.
+    // 部分 provider 会直接提供零长度选区的光标矩形。
     if (ReadRangeRect(range, rect, false) && PlausibleCaretRect(rect, FocusedRect())) {
         ApplyRect(probe, rect, false);
         ok = true;

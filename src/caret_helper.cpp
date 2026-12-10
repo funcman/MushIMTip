@@ -10,12 +10,15 @@ namespace {
 
 // 共享内存 magic（'TIMI'），与 script/helper.ps1 中的 $mushMagic 一致。
 constexpr int kSharedMagic = 0x4D494D54;
+constexpr int kCaretMagic = 0x4D494D55;
+constexpr DWORD kCaretMapBytes = 10 * sizeof(int);
 
 // Activity 布局（int32 × 8）：
 //   [0] lastKeyTick [1] lastClickTick [2] heldMask
 //   [3] magic [4] shutdownFlag [5] mainPid
-// Caret 布局（int32 × 8）：
+// Caret V2 布局（int32 × 10）：
 //   [0] magic [1] helperTick [2] valid [3] x [4] y [5] h
+//   [6] foregroundLow [7] foregroundHigh [8] source [9] sequence
 
 // helper 空闲节流 300ms、主程序远端轮询 300ms，最坏叠加 ~600ms；
 // 空闲期光标本就不动，700ms 内的结果都可安全采用。
@@ -66,13 +69,13 @@ void CaretHelper::Start() {
     m_activityMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
                                        0, 8 * sizeof(int), L"MushIMTip.Activity.MM");
     m_caretMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
-                                    0, 8 * sizeof(int), L"MushIMTip.Caret.MM");
+                                    0, kCaretMapBytes, L"MushIMTip.Caret.V2.MM");
     if (!m_activityMap || !m_caretMap) {
         DebugLog(L"[helper] CreateFileMapping failed gle=%lu", GetLastError());
         return;
     }
     m_activityView = MapViewOfFile(m_activityMap, FILE_MAP_WRITE, 0, 0, 8 * sizeof(int));
-    m_caretView = MapViewOfFile(m_caretMap, FILE_MAP_WRITE, 0, 0, 8 * sizeof(int));
+    m_caretView = MapViewOfFile(m_caretMap, FILE_MAP_WRITE, 0, 0, kCaretMapBytes);
     if (!m_activityView || !m_caretView) {
         DebugLog(L"[helper] MapViewOfFile failed gle=%lu", GetLastError());
         return;
@@ -145,11 +148,22 @@ bool CaretHelper::ReadSharedCaret(CaretPos& caret) {
     if (!m_caretView)
         return false;
     auto* data = static_cast<volatile int*>(m_caretView);
-    if (data[0] != kSharedMagic)
+    const int sequence = data[9];
+    if ((sequence & 1) != 0)
         return false;
-
+    MemoryBarrier();
+    const int magic = data[0];
     const int tick = data[1];
     const int valid = data[2];
+    const int x = data[3], y = data[4], height = data[5];
+    const ULONGLONG foregroundBits = static_cast<DWORD>(data[6]) |
+        (static_cast<ULONGLONG>(static_cast<DWORD>(data[7])) << 32);
+    const int source = data[8];
+    MemoryBarrier();
+    if (sequence != data[9] || magic != kCaretMagic ||
+        reinterpret_cast<HWND>(static_cast<ULONG_PTR>(foregroundBits)) != GetForegroundWindow() ||
+        height < 2 || height > 400)
+        return false;
     const DWORD now = GetTickCount();
     // GetTickCount 环绕安全比较（50 天周期）。
     if (valid != 1 || static_cast<int>(now - static_cast<DWORD>(tick)) > static_cast<int>(kCaretMaxAgeMs) ||
@@ -157,9 +171,10 @@ bool CaretHelper::ReadSharedCaret(CaretPos& caret) {
         return false;
 
     caret.valid  = true;
-    caret.anchor.x = data[3];
-    caret.anchor.y = data[4];
-    caret.height   = data[5];
+    caret.anchor.x = x;
+    caret.anchor.y = y;
+    caret.height   = height;
+    DebugLog(L"[helper] caret source=%d x=%d y=%d h=%d", source, x, y, height);
     return true;
 }
 

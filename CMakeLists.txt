@@ -49,6 +49,11 @@ add_executable(MushIMTip WIN32
 	src/tip_window.cpp
 )
 
+add_library(MushIMTipCaret SHARED src/caret_probe.cpp)
+target_compile_definitions(MushIMTipCaret PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(MushIMTipCaret PRIVATE ole32 oleaut32 oleacc uiautomationcore)
+add_dependencies(MushIMTip MushIMTipCaret)
+
 # helper.ps1 随 exe 部署（caret_helper 运行时在 exe 旁查找）。
 add_custom_command(TARGET MushIMTip POST_BUILD
 	COMMAND ${CMAKE_COMMAND} -E copy_if_different

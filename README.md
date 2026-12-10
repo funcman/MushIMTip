@@ -31,8 +31,8 @@
 2. **UI Automation**（`TextPattern2::GetCaretRange` + 包围矩形；不支持 TextPattern2 的 provider 回退到「选区 → 字符展开」）：Chrome/Edge/Electron、新版记事本、WPF 等自绘光标的应用
    - 焦点元素与 TextPattern 做**会话缓存**，只在焦点变化（UIA focus-changed 事件携带的元素，或前台切换）时重建，而不是每轮重新解析——把每轮的跨进程调用从 4-6 次降到 2 次
    - 焦点变化事件的 sender 元素比 `GetFocusedElement` 更可靠（后者在部分 Chromium 应用上只返回顶层窗口元素）
-3. **pwsh 辅助进程**（`script/helper.ps1`，构建时部署到 exe 旁，需 PATH 或 scoop shims 中有 pwsh）：Chromium 系应用的 web 内容树按客户端进程下发，原生 C++ 客户端拿不到；helper 以 pwsh 为宿主用 UIA legacy 平面 API 轮询光标，结果经内存映射文件回传主程序。helper 与主程序共享输入活动时间戳，使用相同的 60/300ms 自适应节流；主程序退出时 helper 自动结束；helper 不可用（无 pwsh 或被目标应用剪枝）时静默跳过
-4. **MSAA**（`AccessibleObjectFromWindow` + `OBJID_CARET` + `accLocation`）：最后的回退通道
+3. **后台探测模块**（`MushIMTipCaret.dll` + `script/helper.ps1`，构建时部署到 exe 旁，需 PATH 或 scoop shims 中有 pwsh）：在独立 pwsh 中用 Windows SDK 类型化 COM 接口查询 IAccessible2 的光标偏移与字符位置，或明确请求 `TextPattern2Id` 后调用 `GetCaretRange`；只有零长度选区可用于字符范围回退，不直接把选区矩形当光标。探测线程启用 Per-Monitor V2 DPI 感知，结果为物理屏幕坐标。共享快照带前台窗口归属与序号校验，避免混读或沿用其他窗口坐标。仍使用 60/300ms 自适应节流，主程序退出时 helper 自动结束。
+4. **MSAA**（`AccessibleObjectFromWindow` + `OBJID_CARET` + `accLocation`）：传统应用的最后回退通道；Chromium/Electron 统一使用后台探测，不在原生 UIA、helper 与 MSAA 之间切换。
 
 定位结果带**合法性校验**：光标矩形必须是行高尺寸、且大致落在焦点元素（或焦点窗口客户区）范围内。范围外的坐标视为过期/伪造数据（典型：Chromium 伪光标停在上一个控件位置），直接丢弃而不显示——宁可隐藏也不跑偏。
 
@@ -66,7 +66,7 @@ script\build.bat -CleanOnly     # 只清理不构建
 powershell -ExecutionPolicy Bypass -File script\build.ps1   # 策略受限时
 ```
 
-产物：`bin\<Config>\MushIMTip.exe`
+产物：`bin\<Config>\MushIMTip.exe`、`MushIMTipCaret.dll`、`helper.ps1`，部署时三者须放在同一目录。
 
 ## 目录结构
 

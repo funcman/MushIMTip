@@ -15,7 +15,9 @@ namespace mushimtip {
 // 交换数据：
 //   MushIMTip.Activity.MM（本进程写）：lastKeyTick / lastClickTick / heldMask /
 //     magic / shutdownFlag / mainPid —— 供 helper 自适应节流与退出检测。
-//   MushIMTip.Caret.MM（helper 写）：magic / helperTick / valid / x / y / h。
+//   MushIMTip.Caret.V2.MM（helper 写）：magic / helperTick / valid / x / y / h /
+//     foregroundLow / foregroundHigh / source / sequence。
+// 探测算法由 MushIMTipCaret.dll 提供：IA2 光标偏移、UIA TextPattern2、字符范围。
 // helper 不可用（无 pwsh、启动失败）时本通道静默禁用，行为退回原生三通道。
 
 class CaretHelper {
@@ -31,7 +33,7 @@ public:
     void PublishActivity(DWORD lastKeyTick, DWORD lastClickTick, bool mouseHeld);
 
     // 读取 helper 最近一次光标结果。要求结果新鲜（helperTick 距今
-    // kCaretMaxAgeMs 内且 valid）；过期/无效返回 false。
+    // kCaretMaxAgeMs 内且 valid），快照完整且属于当前前台窗口；否则返回 false。
     bool ReadSharedCaret(CaretPos& caret);
 
 private:
