@@ -320,6 +320,45 @@ bool queryUiaCaret(IUIAutomationElement* element, RECT& rect, int& source) {
     return readCaretRange(selection.Get(), rect, false);
 }
 
+bool buildEmptyFieldCaret(const RECT& bounds, RECT& rect) {
+    const LONG height = bounds.bottom - bounds.top;
+    if (bounds.right <= bounds.left || height < 2 || height > 64)
+        return false;
+    // 空框没有字符范围时，贴输入框左下缘显示；有文字后仍使用真实光标。
+    rect = RECT{bounds.left, bounds.top, bounds.left, bounds.bottom};
+    return true;
+}
+
+bool queryEmptyXamlCaret(IUIAutomationElement* element, RECT& rect) {
+    if (!element)
+        return false;
+    BOOL focused = FALSE, offscreen = TRUE;
+    CONTROLTYPEID type = 0;
+    if (FAILED(element->get_CurrentHasKeyboardFocus(&focused)) || !focused ||
+        FAILED(element->get_CurrentIsOffscreen(&offscreen)) || offscreen ||
+        FAILED(element->get_CurrentControlType(&type)) || type != UIA_EditControlTypeId)
+        return false;
+    BSTR framework = nullptr, className = nullptr;
+    element->get_CurrentFrameworkId(&framework);
+    element->get_CurrentClassName(&className);
+    const bool xamlTextBox = framework && className &&
+        _wcsicmp(framework, L"XAML") == 0 && std::wcscmp(className, L"TextBox") == 0;
+    SysFreeString(framework);
+    SysFreeString(className);
+    if (!xamlTextBox || queryUiaInputState(element) != InputState::Editable)
+        return false;
+    ComPtr<IUIAutomationValuePattern> value;
+    if (FAILED(element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) || !value)
+        return false;
+    BSTR content = nullptr;
+    const HRESULT hr = value->get_CurrentValue(&content);
+    const bool empty = SUCCEEDED(hr) && SysStringLen(content) == 0;
+    SysFreeString(content);
+    RECT bounds{};
+    return empty && SUCCEEDED(element->get_CurrentBoundingRectangle(&bounds)) &&
+        buildEmptyFieldCaret(bounds, rect);
+}
+
 } // namespace
 
 extern "C" __declspec(dllexport) BOOL __cdecl queryCaret(int* x, int* y, int* height, int* source) {
@@ -347,6 +386,10 @@ extern "C" __declspec(dllexport) BOOL __cdecl queryCaret(int* x, int* y, int* he
             *source = 1;
         else if (!notEditable && element && (!webElement || inputState == InputState::Editable))
             valid = queryUiaCaret(element.Get(), rect, *source);
+        if (!valid && !notEditable && queryEmptyXamlCaret(element.Get(), rect)) {
+            valid = true;
+            *source = 6;
+        }
         if (!valid && queryWeixinCaret(foreground, rect)) {
             valid = true;
             *source = 4;
