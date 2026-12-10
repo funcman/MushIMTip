@@ -42,6 +42,12 @@ ImeState g_imeCached           = ImeState::English;
 DWORD    g_imeCachedTick       = 0;
 HWND     g_imeCachedForeground = nullptr;
 
+bool isChromiumWindow(HWND window) {
+    wchar_t className[64] = {};
+    return GetClassNameW(window, className, 64) > 0 &&
+        std::wcsncmp(className, L"Chrome_WidgetWin_", 16) == 0;
+}
+
 // Fills gti with the GUI thread info of the thread owning the foreground window.
 bool QueryForegroundGuiInfo(GUITHREADINFO& gti) {
     gti = {};
@@ -65,8 +71,10 @@ bool QueryForegroundGuiInfo(GUITHREADINFO& gti) {
 CaretPos QueryCaretPosSystemImpl() {
     CaretPos result;
 
-    // 微信的透明系统光标可能只有 2×2，使用后台通道恢复实际行高。
-    if (isWeixinWindow(GetForegroundWindow()))
+    // Chromium 的系统伪光标可能过期，微信的透明光标可能只有 2×2。
+    // 两者从入口处统一使用后台定位，不能先被系统通道截获。
+    const HWND foreground = GetForegroundWindow();
+    if (isChromiumWindow(foreground) || isWeixinWindow(foreground))
         return result;
 
     GUITHREADINFO gti;
@@ -142,10 +150,8 @@ bool ShouldPollRemote() {
 
 CaretPos QueryCaretPosRemote() {
     // Chromium 统一使用后台探测，避免原生会话缓存与 helper 在不同几何结果间切换。
-    wchar_t foregroundClass[64] = {};
-    const bool chromium = GetClassNameW(GetForegroundWindow(), foregroundClass, 64) > 0 &&
-        std::wcsncmp(foregroundClass, L"Chrome_WidgetWin_", 16) == 0;
-    if (chromium || isWeixinWindow(GetForegroundWindow())) {
+    const HWND foreground = GetForegroundWindow();
+    if (isChromiumWindow(foreground) || isWeixinWindow(foreground)) {
         CaretPos caret;
         g_helper.ReadSharedCaret(caret);
         return caret;

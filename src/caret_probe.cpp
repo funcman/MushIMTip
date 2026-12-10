@@ -146,10 +146,72 @@ bool queryAccessibleCaret(HWND foreground, RECT& rect) {
     return true;
 }
 
-bool queryUiaCaret(IUIAutomation* automation, RECT& rect, int& source) {
-    ComPtr<IUIAutomationElement> element;
-    if (FAILED(automation->GetFocusedElement(&element)) || !element)
+bool alignCaretToLine(const RECT& line, RECT& caret, const RECT* selection = nullptr) {
+    const LONG height = line.bottom - line.top;
+    const LONG left = selection ? selection->left : caret.left;
+    const LONG right = selection ? selection->left : caret.right;
+    if (height < 2 || height > 400 || line.right <= line.left ||
+        left < line.left || left > line.right || right < left || right > line.right ||
+        (selection && (selection->right < selection->left || selection->right - selection->left > 4)))
         return false;
+    caret.left = left;
+    caret.right = right;
+    caret.top = line.top;
+    caret.bottom = line.bottom;
+    return true;
+}
+
+bool alignMonacoCaret(IUIAutomationElement* element, RECT& rect, int& source) {
+    if (!element)
+        return true;
+    BSTR className = nullptr;
+    if (FAILED(element->get_CurrentClassName(&className)))
+        return true;
+    const bool nativeContext = className && std::wcscmp(className, L"native-edit-context") == 0;
+    const bool suggestion = className && std::wcsncmp(className, L"monaco-list-row", 15) == 0;
+    SysFreeString(className);
+    // 自动补全的活动建议项不是输入光标，不能采用它的文字坐标。
+    if (suggestion)
+        return false;
+    if (!nativeContext)
+        return true;
+    // Monaco 的辅助文本会独立滚动，IA2 字符矩形可能偏离实际光标行。
+    // ScreenReaderSupport.render 将此节点自身定位到光标行；1px 高表示光标不可见。
+    RECT line{};
+    BOOL focused = FALSE;
+    if (FAILED(element->get_CurrentHasKeyboardFocus(&focused)) || !focused ||
+        FAILED(element->get_CurrentBoundingRectangle(&line)))
+        return false;
+    // 行末的 IA2 字符可能是换行符，其横坐标会退到行首。
+    // 零长度 UIA 选区保留正确的插入点横坐标，纵坐标仍由当前行校正。
+    RECT selectionRect{};
+    const RECT* selectionGeometry = nullptr;
+    ComPtr<IUIAutomationTextPattern> pattern;
+    ComPtr<IUIAutomationTextRangeArray> selections;
+    ComPtr<IUIAutomationTextRange> selection;
+    if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pattern))) && pattern &&
+        SUCCEEDED(pattern->GetSelection(&selections)) && selections) {
+        int count = 0;
+        if (SUCCEEDED(selections->get_Length(&count)) && count == 1 &&
+            SUCCEEDED(selections->GetElement(0, &selection)) && selection) {
+            int order = 0;
+            if (FAILED(selection->CompareEndpoints(TextPatternRangeEndpoint_Start, selection.Get(),
+                                                   TextPatternRangeEndpoint_End, &order)))
+                return false;
+            if (order == 0) {
+                if (!readRangeRect(selection.Get(), selectionRect, true))
+                    return false;
+                selectionGeometry = &selectionRect;
+            }
+        }
+    }
+    if (!alignCaretToLine(line, rect, selectionGeometry))
+        return false;
+    source = 5;
+    return true;
+}
+
+bool queryUiaCaret(IUIAutomationElement* element, RECT& rect, int& source) {
     // 必须用 TextPattern2Id 请求，不能假设 TextPatternId 的对象能 QI 成版本 2。
     ComPtr<IUIAutomationTextPattern2> caretPattern;
     if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPattern2Id, IID_PPV_ARGS(&caretPattern))) &&
@@ -194,6 +256,9 @@ extern "C" __declspec(dllexport) BOOL __cdecl queryCaret(int* x, int* y, int* he
     const HWND foreground = GetForegroundWindow();
     RECT rect{};
     bool valid = false;
+    ComPtr<IUIAutomationElement> element;
+    if (context.automation)
+        context.automation->GetFocusedElement(&element);
     // 非微信前台时也调用，以便及时卸载上一个微信线程钩子。
     if (!isWeixinWindow(foreground))
         queryWeixinCaret(foreground, rect);
@@ -201,13 +266,15 @@ extern "C" __declspec(dllexport) BOOL __cdecl queryCaret(int* x, int* y, int* he
         valid = queryAccessibleCaret(foreground, rect);
         if (valid)
             *source = 1;
-        else if (context.automation)
-            valid = queryUiaCaret(context.automation.Get(), rect, *source);
+        else if (element)
+            valid = queryUiaCaret(element.Get(), rect, *source);
         if (!valid && queryWeixinCaret(foreground, rect)) {
             valid = true;
             *source = 4;
         }
     }
+    if (valid)
+        valid = alignMonacoCaret(element.Get(), rect, *source);
     RECT windowRect{};
     // 前台切换、窗口外矩形和最小化窗口的残留坐标全部作废。
     valid = valid && foreground == GetForegroundWindow() && !IsIconic(foreground) &&
