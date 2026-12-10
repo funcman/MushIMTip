@@ -19,7 +19,7 @@ constexpr wchar_t kValColorEnglish[]    = L"ColorEnglish";
 DWORD ReadDword(HKEY key, const wchar_t* name, DWORD fallback) {
     DWORD value = fallback;
     DWORD size = sizeof(value);
-    if (RegGetValueW(key, name, nullptr, RRF_RT_REG_DWORD,
+    if (RegGetValueW(key, nullptr, name, RRF_RT_REG_DWORD,
                      nullptr, &value, &size) != ERROR_SUCCESS)
         return fallback;
     return value;
