@@ -102,6 +102,7 @@ void TipWindow::ApplyConfig(const Config& config) {
     m_scalePct        = config.scalePct < 50 ? 50 : (config.scalePct > 200 ? 200 : config.scalePct);
     m_maxHeightPx     = config.maxHeightPx < 12 ? 12 : (config.maxHeightPx > 64 ? 64 : config.maxHeightPx);
     m_sizeFollowCaret = config.sizeFollowCaret;
+    m_textBorderFollowAlpha = config.textBorderFollowAlpha;
     m_rendered = false; // 下一次 ShowState 时重绘
 }
 
@@ -183,25 +184,22 @@ void TipWindow::Render() {
     DeleteObject(pen);
     DeleteObject(brush);
 
-    // Alpha pass (GDI leaves the alpha byte at 0). UpdateLayeredWindow wants
-    // premultiplied colors, so background pixels get bg*alpha/255.
-    const BYTE bgAlpha = static_cast<BYTE>(m_alpha);
+    // GDI 不写 alpha；背景始终半透明，文字和边框按勾选项决定是否跟随。
+    const BYTE alpha = static_cast<BYTE>(m_alpha);
+    const BYTE bgR = GetRValue(bgColor), bgG = GetGValue(bgColor), bgB = GetBValue(bgColor);
     auto* px = static_cast<BYTE*>(m_bits);
-    const BYTE bgR = GetRValue(bgColor);
-    const BYTE bgG = GetGValue(bgColor);
-    const BYTE bgB = GetBValue(bgColor);
     const size_t count = static_cast<size_t>(m_bufW) * m_bufH;
     for (size_t i = 0; i < count; ++i, px += 4) {
         const BYTE b = px[0], g = px[1], r = px[2];
         if (r == 0 && g == 0 && b == 0) {
-            px[3] = 0; // outside the rounded shape
-        } else if (r == bgR && g == bgG && b == bgB) {
-            px[0] = static_cast<BYTE>((b * bgAlpha) / 255);
-            px[1] = static_cast<BYTE>((g * bgAlpha) / 255);
-            px[2] = static_cast<BYTE>((r * bgAlpha) / 255);
-            px[3] = bgAlpha;
+            px[3] = 0; // 圆角形状外保持完全透明
         } else {
-            px[3] = 255; // text, border, and their antialiased edges
+            const bool background = r == bgR && g == bgG && b == bgB;
+            const BYTE pixelAlpha = m_textBorderFollowAlpha || background ? alpha : 255;
+            px[0] = static_cast<BYTE>((b * pixelAlpha) / 255);
+            px[1] = static_cast<BYTE>((g * pixelAlpha) / 255);
+            px[2] = static_cast<BYTE>((r * pixelAlpha) / 255);
+            px[3] = pixelAlpha;
         }
     }
 

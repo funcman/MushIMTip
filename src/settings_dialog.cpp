@@ -24,6 +24,7 @@ enum ControlId {
     ID_BTN_CLOSE      = 211,
     ID_TRK_MAXH       = 212,
     ID_LBL_MAXH       = 213,
+    ID_CHK_TEXT_ALPHA = 214,
 };
 
 constexpr int kScaleMin = 50;
@@ -73,6 +74,8 @@ void RefreshControls(HWND hwnd) {
                         s_state.autoStart ? BST_CHECKED : BST_UNCHECKED, 0);
     SendDlgItemMessageW(hwnd, ID_CHK_SIZEFOLLOW, BM_SETCHECK,
                         s_state.config.sizeFollowCaret ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(hwnd, ID_CHK_TEXT_ALPHA, BM_SETCHECK,
+                        s_state.config.textBorderFollowAlpha ? BST_CHECKED : BST_UNCHECKED, 0);
     SendDlgItemMessageW(hwnd, ID_TRK_SCALE, TBM_SETPOS, TRUE, s_state.config.scalePct);
     SendDlgItemMessageW(hwnd, ID_TRK_ALPHA, TBM_SETPOS, TRUE, s_state.config.alpha);
     SendDlgItemMessageW(hwnd, ID_TRK_MAXH, TBM_SETPOS, TRUE, s_state.config.maxHeightPx);
@@ -123,6 +126,9 @@ void OnCreate(HWND hwnd) {
     MakeChild(hwnd, inst, ID_TRK_ALPHA, TRACKBAR_CLASSW, nullptr, trk, 0, 76, y, 150, 26);
     MakeChild(hwnd, inst, ID_LBL_ALPHA, L"STATIC", L"", 0, 0, 232, y + 4, 86, 18);
     y += 36;
+
+    MakeChild(hwnd, inst, ID_CHK_TEXT_ALPHA, L"BUTTON", L"文字和边框跟随不透明度", chk, 0, 16, y, 292, 22);
+    y += 28;
 
     MakeChild(hwnd, inst, 0, L"STATIC", L"跟随高度上限", 0, 0, 16, y + 4, 76, 18);
     MakeChild(hwnd, inst, ID_TRK_MAXH, TRACKBAR_CLASSW, nullptr, trk, 0, 96, y, 130, 26);
@@ -175,6 +181,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case ID_CHK_SIZEFOLLOW:
             s_state.config.sizeFollowCaret =
                 SendDlgItemMessageW(hwnd, ID_CHK_SIZEFOLLOW, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            Apply();
+            return 0;
+        case ID_CHK_TEXT_ALPHA:
+            s_state.config.textBorderFollowAlpha =
+                SendDlgItemMessageW(hwnd, ID_CHK_TEXT_ALPHA, BM_GETCHECK, 0, 0) == BST_CHECKED;
             Apply();
             return 0;
         case ID_BTN_COLOR_CN:
@@ -276,8 +287,8 @@ void ShowSettingsDialog(HINSTANCE hInstance, HWND owner,
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return;
 
-    // 客户区 320 x 316
-    RECT rc{ 0, 0, 320, 316 };
+    // 客户区 320 x 344，容纳不透明度选项。
+    RECT rc{ 0, 0, 320, 344 };
     AdjustWindowRectEx(&rc,
                        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                        FALSE, WS_EX_DLGMODALFRAME);

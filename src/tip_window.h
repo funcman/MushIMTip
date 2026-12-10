@@ -9,10 +9,7 @@
 
 namespace mushimtip {
 
-// Small always-on-top, click-through layered window showing the current IME
-// state ("中" / "英") next to the text caret. Rendered with per-pixel alpha:
-// the rounded background is semi-transparent while text and border stay
-// fully opaque.
+// 光标旁的置顶、点击穿透分层窗口；文字和边框可选跟随背景的不透明度设置。
 class TipWindow {
 public:
     TipWindow() = default;
@@ -58,6 +55,7 @@ private:
     int      m_scalePct        = 100;
     int      m_maxHeightPx     = 24; // 跟随光标高度时的高度上限（96 DPI 像素）
     bool     m_sizeFollowCaret = true;
+    bool     m_textBorderFollowAlpha = true;
 
     HDC      m_memDC = nullptr;
     HBITMAP  m_dib = nullptr;

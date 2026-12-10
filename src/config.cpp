@@ -10,6 +10,7 @@ constexpr wchar_t kAppName[] = L"MushIMTip";
 
 constexpr wchar_t kValFollowCaret[]     = L"FollowCaret";
 constexpr wchar_t kValSizeFollowCaret[] = L"SizeFollowCaret";
+constexpr wchar_t kValTextBorderFollowAlpha[] = L"TextBorderFollowAlpha";
 constexpr wchar_t kValScalePct[]        = L"ScalePct";
 constexpr wchar_t kValAlpha[]           = L"Alpha";
 constexpr wchar_t kValMaxHeight[]       = L"MaxHeight";
@@ -41,6 +42,7 @@ Config LoadConfig() {
 
     config.followCaret     = ReadDword(key, kValFollowCaret,     config.followCaret) != 0;
     config.sizeFollowCaret = ReadDword(key, kValSizeFollowCaret, config.sizeFollowCaret) != 0;
+    config.textBorderFollowAlpha = ReadDword(key, kValTextBorderFollowAlpha, config.textBorderFollowAlpha) != 0;
     config.scalePct        = static_cast<int>(ReadDword(key, kValScalePct, config.scalePct));
     config.alpha           = static_cast<int>(ReadDword(key, kValAlpha,    config.alpha));
     config.maxHeightPx     = static_cast<int>(ReadDword(key, kValMaxHeight, config.maxHeightPx));
@@ -59,6 +61,7 @@ void SaveConfig(const Config& config) {
 
     WriteDword(key, kValFollowCaret,     config.followCaret);
     WriteDword(key, kValSizeFollowCaret, config.sizeFollowCaret);
+    WriteDword(key, kValTextBorderFollowAlpha, config.textBorderFollowAlpha);
     WriteDword(key, kValScalePct,        static_cast<DWORD>(config.scalePct));
     WriteDword(key, kValAlpha,           static_cast<DWORD>(config.alpha));
     WriteDword(key, kValMaxHeight,       static_cast<DWORD>(config.maxHeightPx));
