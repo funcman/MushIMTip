@@ -34,6 +34,8 @@
 3. **后台探测模块**（`MushIMTipCaret.dll` + `script/helper.ps1`，构建时部署到 exe 旁，需 PATH 或 scoop shims 中有 pwsh）：在独立 pwsh 中用 Windows SDK 类型化 COM 接口查询 IAccessible2 的光标偏移与字符位置，或明确请求 `TextPattern2Id` 后调用 `GetCaretRange`；只有零长度选区可用于字符范围回退，不直接把选区矩形当光标。探测线程启用 Per-Monitor V2 DPI 感知，结果为物理屏幕坐标。共享快照带前台窗口归属与序号校验，避免混读或沿用其他窗口坐标。仍使用 60/300ms 自适应节流，主程序退出时 helper 自动结束。
 4. **MSAA**（`AccessibleObjectFromWindow` + `OBJID_CARET` + `accLocation`）：传统应用的最后回退通道；Chromium/Electron 统一使用后台探测，不在原生 UIA、helper 与 MSAA 之间切换。
 
+**网页输入区域限制**：IAccessible2 通道要求可编辑状态，同时拒绝只读、禁用及不可见对象；Chromium 的 UIA 回退也须确认输入区域可编辑。普通网页正文、链接和按钮不会仅因存在文本插入点而显示提示，输入框和 `contenteditable` 编辑区仍可显示。
+
 **VS Code / Monaco**：`native-edit-context` 中的辅助文本会独立滚动，IAccessible2 的字符纵坐标可能偏离实际光标行，行末字符的横坐标也可能退到行首。普通输入时，后台模块使用零长度 UIA 选区的横坐标、节点自身当前行矩形的纵坐标；有选中文字时不把选区首端当作活动光标。光标移出可视区时节点退化为 1px 高，此时隐藏提示。补全列表项不作为输入光标使用。
 
 **微信 4.x**：Qt 输入框统一由后台模块定位。UIA / IAccessible2 不可用时，仅针对 `Weixin.exe` / `WeChat.exe` 的 Qt 窗口安装 UI 线程钩子，在该线程内读取 `GetCaretPos`、`ImmGetCandidateWindow` 或 `ImmGetCompositionWindow`。透明的 2×2 系统光标使用候选区行高或 DPI 缩放后的默认行高；离开微信后卸载钩子，查询超时或非输入区域不显示提示。此通道需要主程序与微信架构一致、权限允许加载钩子模块。

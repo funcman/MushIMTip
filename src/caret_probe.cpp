@@ -21,8 +21,65 @@ struct __declspec(uuid("24FD2FFB-3AAD-4A08-8335-A3AD89C0FB4B")) AccessibleText :
     virtual HRESULT STDMETHODCALLTYPE getCharacterExtents(LONG, int, LONG*, LONG*, LONG*, LONG*) = 0;
 };
 
+// IAccessible2 的前八个扩展方法；状态位用于区分输入框与可选择的网页正文。
+struct __declspec(uuid("E89F726E-C4F4-4C19-BB19-B647D7FA8478")) AccessibleState : IAccessible {
+    virtual HRESULT STDMETHODCALLTYPE getRelationCount(LONG*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE getRelation(LONG, IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE getRelations(LONG, IUnknown**, LONG*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE getRole(LONG*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE scrollTo(int) = 0;
+    virtual HRESULT STDMETHODCALLTYPE scrollToPoint(int, LONG, LONG) = 0;
+    virtual HRESULT STDMETHODCALLTYPE getGroupPosition(LONG*, LONG*, LONG*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE getStates(LONG*) = 0;
+};
+
 constexpr GUID accessible2Id{0xE89F726E, 0xC4F4, 0x4C19,
                             {0xBB, 0x19, 0xB6, 0x47, 0xD7, 0xFA, 0x84, 0x78}};
+
+enum class InputState { Unknown, Editable, NotEditable };
+
+bool isEditableAccessibleState(LONG extendedStates, LONG states) {
+    constexpr LONG editable = 0x8; // IA2_STATE_EDITABLE
+    constexpr LONG defunct = 0x4; // IA2_STATE_DEFUNCT
+    return (extendedStates & editable) != 0 && (extendedStates & defunct) == 0 &&
+        (states & (STATE_SYSTEM_READONLY | STATE_SYSTEM_UNAVAILABLE | STATE_SYSTEM_INVISIBLE)) == 0;
+}
+
+bool isWebElement(IUIAutomationElement* element) {
+    if (!element)
+        return false;
+    BSTR framework = nullptr;
+    const HRESULT hr = element->get_CurrentFrameworkId(&framework);
+    const bool web = SUCCEEDED(hr) && framework && _wcsicmp(framework, L"Chrome") == 0;
+    SysFreeString(framework);
+    return web;
+}
+
+InputState queryUiaInputState(IUIAutomationElement* element) {
+    if (!element)
+        return InputState::Unknown;
+    BOOL enabled = FALSE;
+    if (SUCCEEDED(element->get_CurrentIsEnabled(&enabled)) && !enabled)
+        return InputState::NotEditable;
+    ComPtr<IUIAutomationValuePattern> value;
+    BOOL readOnly = TRUE;
+    if (SUCCEEDED(element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) && value &&
+        SUCCEEDED(value->get_CurrentIsReadOnly(&readOnly)))
+        return readOnly ? InputState::NotEditable : InputState::Editable;
+    ComPtr<IUIAutomationTextPattern> text;
+    ComPtr<IUIAutomationTextRange> document;
+    if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&text))) && text &&
+        SUCCEEDED(text->get_DocumentRange(&document)) && document) {
+        VARIANT attribute{};
+        const HRESULT hr = document->GetAttributeValue(UIA_IsReadOnlyAttributeId, &attribute);
+        InputState state = InputState::Unknown;
+        if (SUCCEEDED(hr) && attribute.vt == VT_BOOL)
+            state = attribute.boolVal == VARIANT_FALSE ? InputState::Editable : InputState::NotEditable;
+        VariantClear(&attribute);
+        return state;
+    }
+    return InputState::Unknown;
+}
 
 struct ProbeContext {
     HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -96,7 +153,9 @@ bool readCaretRange(IUIAutomationTextRange* range, RECT& rect, bool allowDirect 
     return false;
 }
 
-bool queryAccessibleCaret(HWND foreground, RECT& rect) {
+bool queryAccessibleCaret(HWND foreground, RECT& rect, bool* notEditable = nullptr) {
+    if (notEditable)
+        *notEditable = false;
     GUITHREADINFO info{sizeof(info)};
     const DWORD thread = GetWindowThreadProcessId(foreground, nullptr);
     HWND focus = foreground;
@@ -123,9 +182,26 @@ bool queryAccessibleCaret(HWND foreground, RECT& rect) {
         accessible = next;
     }
     ComPtr<IServiceProvider> services;
+    ComPtr<AccessibleState> stateProvider;
     ComPtr<AccessibleText> text;
-    if (FAILED(accessible.As(&services)) ||
-        FAILED(services->QueryService(accessible2Id, IID_PPV_ARGS(&text))))
+    if (FAILED(accessible.As(&services)) || !services ||
+        FAILED(services->QueryService(accessible2Id, IID_PPV_ARGS(&stateProvider))) || !stateProvider)
+        return false;
+    LONG extendedStates = 0;
+    VARIANT self{}, states{};
+    self.vt = VT_I4;
+    self.lVal = CHILDID_SELF;
+    const HRESULT extendedHr = stateProvider->getStates(&extendedStates);
+    const HRESULT stateHr = accessible->get_accState(self, &states);
+    const bool known = SUCCEEDED(extendedHr) && SUCCEEDED(stateHr) && states.vt == VT_I4;
+    const bool editable = known && isEditableAccessibleState(extendedStates, states.lVal);
+    VariantClear(&states);
+    if (!editable) {
+        if (notEditable)
+            *notEditable = known;
+        return false;
+    }
+    if (FAILED(services->QueryService(accessible2Id, IID_PPV_ARGS(&text))) || !text)
         return false;
     LONG offset = -1;
     if (FAILED(text->getCaretOffset(&offset)) || offset < 0)
@@ -259,14 +335,17 @@ extern "C" __declspec(dllexport) BOOL __cdecl queryCaret(int* x, int* y, int* he
     ComPtr<IUIAutomationElement> element;
     if (context.automation)
         context.automation->GetFocusedElement(&element);
+    const bool webElement = isWebElement(element.Get());
+    const InputState inputState = webElement ? queryUiaInputState(element.Get()) : InputState::Unknown;
     // 非微信前台时也调用，以便及时卸载上一个微信线程钩子。
     if (!isWeixinWindow(foreground))
         queryWeixinCaret(foreground, rect);
-    if (foreground) {
-        valid = queryAccessibleCaret(foreground, rect);
+    if (foreground && inputState != InputState::NotEditable) {
+        bool notEditable = false;
+        valid = queryAccessibleCaret(foreground, rect, &notEditable);
         if (valid)
             *source = 1;
-        else if (element)
+        else if (!notEditable && element && (!webElement || inputState == InputState::Editable))
             valid = queryUiaCaret(element.Get(), rect, *source);
         if (!valid && queryWeixinCaret(foreground, rect)) {
             valid = true;
