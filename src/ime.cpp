@@ -6,6 +6,7 @@
 #include "caret_helper.h"
 #include "caret_msaa.h"
 #include "caret_uia.h"
+#include "caret_weixin.h"
 #include "debug_log.h"
 #include "input_monitor.h"
 
@@ -63,6 +64,10 @@ bool QueryForegroundGuiInfo(GUITHREADINFO& gti) {
 // hiding the tip on every other poll.
 CaretPos QueryCaretPosSystemImpl() {
     CaretPos result;
+
+    // 微信的透明系统光标可能只有 2×2，使用后台通道恢复实际行高。
+    if (isWeixinWindow(GetForegroundWindow()))
+        return result;
 
     GUITHREADINFO gti;
     if (!QueryForegroundGuiInfo(gti))
@@ -140,7 +145,7 @@ CaretPos QueryCaretPosRemote() {
     wchar_t foregroundClass[64] = {};
     const bool chromium = GetClassNameW(GetForegroundWindow(), foregroundClass, 64) > 0 &&
         std::wcsncmp(foregroundClass, L"Chrome_WidgetWin_", 16) == 0;
-    if (chromium) {
+    if (chromium || isWeixinWindow(GetForegroundWindow())) {
         CaretPos caret;
         g_helper.ReadSharedCaret(caret);
         return caret;

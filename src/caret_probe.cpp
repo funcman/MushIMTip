@@ -6,6 +6,8 @@
 
 #include <cmath>
 
+#include "caret_weixin.h"
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -192,12 +194,19 @@ extern "C" __declspec(dllexport) BOOL __cdecl queryCaret(int* x, int* y, int* he
     const HWND foreground = GetForegroundWindow();
     RECT rect{};
     bool valid = false;
+    // 非微信前台时也调用，以便及时卸载上一个微信线程钩子。
+    if (!isWeixinWindow(foreground))
+        queryWeixinCaret(foreground, rect);
     if (foreground) {
         valid = queryAccessibleCaret(foreground, rect);
         if (valid)
             *source = 1;
         else if (context.automation)
             valid = queryUiaCaret(context.automation.Get(), rect, *source);
+        if (!valid && queryWeixinCaret(foreground, rect)) {
+            valid = true;
+            *source = 4;
+        }
     }
     RECT windowRect{};
     // 前台切换、窗口外矩形和最小化窗口的残留坐标全部作废。

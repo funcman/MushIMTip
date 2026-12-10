@@ -34,6 +34,8 @@
 3. **后台探测模块**（`MushIMTipCaret.dll` + `script/helper.ps1`，构建时部署到 exe 旁，需 PATH 或 scoop shims 中有 pwsh）：在独立 pwsh 中用 Windows SDK 类型化 COM 接口查询 IAccessible2 的光标偏移与字符位置，或明确请求 `TextPattern2Id` 后调用 `GetCaretRange`；只有零长度选区可用于字符范围回退，不直接把选区矩形当光标。探测线程启用 Per-Monitor V2 DPI 感知，结果为物理屏幕坐标。共享快照带前台窗口归属与序号校验，避免混读或沿用其他窗口坐标。仍使用 60/300ms 自适应节流，主程序退出时 helper 自动结束。
 4. **MSAA**（`AccessibleObjectFromWindow` + `OBJID_CARET` + `accLocation`）：传统应用的最后回退通道；Chromium/Electron 统一使用后台探测，不在原生 UIA、helper 与 MSAA 之间切换。
 
+**微信 4.x**：Qt 输入框统一由后台模块定位。UIA / IAccessible2 不可用时，仅针对 `Weixin.exe` / `WeChat.exe` 的 Qt 窗口安装 UI 线程钩子，在该线程内读取 `GetCaretPos`、`ImmGetCandidateWindow` 或 `ImmGetCompositionWindow`。透明的 2×2 系统光标使用候选区行高或 DPI 缩放后的默认行高；离开微信后卸载钩子，查询超时或非输入区域不显示提示。此通道需要主程序与微信架构一致、权限允许加载钩子模块。
+
 定位结果带**合法性校验**：光标矩形必须是行高尺寸、且大致落在焦点元素（或焦点窗口客户区）范围内。范围外的坐标视为过期/伪造数据（典型：Chromium 伪光标停在上一个控件位置），直接丢弃而不显示——宁可隐藏也不跑偏。
 
 IME 状态通过 `ImmGetDefaultIMEWnd` + `WM_IME_CONTROL`（`IMC_GETOPENSTATUS` / `IMC_GETCONVERSIONMODE`）查询；无 IME 的键盘布局（如纯英文）显示「英」。
