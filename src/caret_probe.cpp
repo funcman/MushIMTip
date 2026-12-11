@@ -19,6 +19,9 @@ struct __declspec(uuid("24FD2FFB-3AAD-4A08-8335-A3AD89C0FB4B")) AccessibleText :
     virtual HRESULT STDMETHODCALLTYPE getAttributes(LONG, LONG*, LONG*, BSTR*) = 0;
     virtual HRESULT STDMETHODCALLTYPE getCaretOffset(LONG*) = 0;
     virtual HRESULT STDMETHODCALLTYPE getCharacterExtents(LONG, int, LONG*, LONG*, LONG*, LONG*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE getSelectionCount(LONG*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE getOffsetAtPoint(LONG, LONG, int, LONG*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE getSelection(LONG, LONG*, LONG*) = 0;
 };
 
 // IAccessible2 的前八个扩展方法；状态位用于区分输入框与可选择的网页正文。
@@ -153,9 +156,27 @@ bool readCaretRange(IUIAutomationTextRange* range, RECT& rect, bool allowDirect 
     return false;
 }
 
-bool queryAccessibleCaret(HWND foreground, RECT& rect, bool* notEditable = nullptr) {
+ActiveEnd findSelectionActiveEnd(LONG caretOffset, LONG startOffset, LONG endOffset) {
+    if (caretOffset < 0 || startOffset < 0 || endOffset < 0 || startOffset == endOffset)
+        return ActiveEnd_None;
+    if (startOffset > endOffset) {
+        const LONG previousStart = startOffset;
+        startOffset = endOffset;
+        endOffset = previousStart;
+    }
+    if (caretOffset == startOffset)
+        return ActiveEnd_Start;
+    if (caretOffset == endOffset)
+        return ActiveEnd_End;
+    return ActiveEnd_None;
+}
+
+bool queryAccessibleCaret(HWND foreground, RECT& rect, bool* notEditable = nullptr,
+                          ActiveEnd* activeEnd = nullptr) {
     if (notEditable)
         *notEditable = false;
+    if (activeEnd)
+        *activeEnd = ActiveEnd_None;
     GUITHREADINFO info{sizeof(info)};
     const DWORD thread = GetWindowThreadProcessId(foreground, nullptr);
     HWND focus = foreground;
@@ -206,6 +227,12 @@ bool queryAccessibleCaret(HWND foreground, RECT& rect, bool* notEditable = nullp
     LONG offset = -1;
     if (FAILED(text->getCaretOffset(&offset)) || offset < 0)
         return false;
+    if (activeEnd) {
+        LONG count = 0, startOffset = -1, endOffset = -1;
+        if (SUCCEEDED(text->getSelectionCount(&count)) && count == 1 &&
+            SUCCEEDED(text->getSelection(0, &startOffset, &endOffset)))
+            *activeEnd = findSelectionActiveEnd(offset, startOffset, endOffset);
+    }
     LONG x = 0, y = 0, width = 0, height = 0;
     bool preceding = false;
     if (text->getCharacterExtents(offset, 0, &x, &y, &width, &height) != S_OK || height < 2) {
@@ -237,7 +264,7 @@ bool alignCaretToLine(const RECT& line, RECT& caret, const RECT* selection = nul
     return true;
 }
 
-bool alignMonacoCaret(IUIAutomationElement* element, RECT& rect, int& source) {
+bool alignMonacoCaret(IUIAutomationElement* element, RECT& rect, int& source, ActiveEnd activeEnd) {
     if (!element)
         return true;
     BSTR className = nullptr;
@@ -259,29 +286,43 @@ bool alignMonacoCaret(IUIAutomationElement* element, RECT& rect, int& source) {
         FAILED(element->get_CurrentBoundingRectangle(&line)))
         return false;
     // 行末的 IA2 字符可能是换行符，其横坐标会退到行首。
-    // 零长度 UIA 选区保留正确的插入点横坐标，纵坐标仍由当前行校正。
+    // 将 UIA 查询范围折叠到活动光标，纵坐标仍由当前行校正。
     RECT selectionRect{};
-    const RECT* selectionGeometry = nullptr;
     ComPtr<IUIAutomationTextPattern> pattern;
     ComPtr<IUIAutomationTextRangeArray> selections;
     ComPtr<IUIAutomationTextRange> selection;
-    if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pattern))) && pattern &&
-        SUCCEEDED(pattern->GetSelection(&selections)) && selections) {
-        int count = 0;
-        if (SUCCEEDED(selections->get_Length(&count)) && count == 1 &&
-            SUCCEEDED(selections->GetElement(0, &selection)) && selection) {
-            int order = 0;
-            if (FAILED(selection->CompareEndpoints(TextPatternRangeEndpoint_Start, selection.Get(),
-                                                   TextPatternRangeEndpoint_End, &order)))
-                return false;
-            if (order == 0) {
-                if (!readRangeRect(selection.Get(), selectionRect, true))
-                    return false;
-                selectionGeometry = &selectionRect;
-            }
-        }
+    int count = 0;
+    if (FAILED(element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pattern))) || !pattern ||
+        FAILED(pattern->GetSelection(&selections)) || !selections ||
+        FAILED(selections->get_Length(&count)) || count != 1 ||
+        FAILED(selections->GetElement(0, &selection)) || !selection)
+        return false;
+    int order = 0;
+    if (FAILED(selection->CompareEndpoints(TextPatternRangeEndpoint_Start, selection.Get(),
+                                           TextPatternRangeEndpoint_End, &order)))
+        return false;
+    if (order != 0) {
+        VARIANT attribute{};
+        if (SUCCEEDED(selection->GetAttributeValue(UIA_SelectionActiveEndAttributeId, &attribute)) &&
+            attribute.vt == VT_I4 &&
+            (attribute.lVal == ActiveEnd_Start || attribute.lVal == ActiveEnd_End))
+            activeEnd = static_cast<ActiveEnd>(attribute.lVal);
+        VariantClear(&attribute);
+        if (activeEnd == ActiveEnd_None)
+            return false;
+        ComPtr<IUIAutomationTextRange> caretRange;
+        const auto target = activeEnd == ActiveEnd_Start
+            ? TextPatternRangeEndpoint_Start : TextPatternRangeEndpoint_End;
+        const auto moving = activeEnd == ActiveEnd_Start
+            ? TextPatternRangeEndpoint_End : TextPatternRangeEndpoint_Start;
+        // 只移动范围副本，不改变编辑器的真实选区；反向选择使用起点。
+        if (FAILED(selection->Clone(&caretRange)) || !caretRange ||
+            FAILED(caretRange->MoveEndpointByRange(moving, selection.Get(), target)))
+            return false;
+        selection = caretRange;
     }
-    if (!alignCaretToLine(line, rect, selectionGeometry))
+    if (!readRangeRect(selection.Get(), selectionRect, true) ||
+        !alignCaretToLine(line, rect, &selectionRect))
         return false;
     source = 5;
     return true;
@@ -371,6 +412,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl queryCaret(int* x, int* y, int* he
     const HWND foreground = GetForegroundWindow();
     RECT rect{};
     bool valid = false;
+    ActiveEnd activeEnd = ActiveEnd_None;
     ComPtr<IUIAutomationElement> element;
     if (context.automation)
         context.automation->GetFocusedElement(&element);
@@ -381,7 +423,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl queryCaret(int* x, int* y, int* he
         queryWeixinCaret(foreground, rect);
     if (foreground && inputState != InputState::NotEditable) {
         bool notEditable = false;
-        valid = queryAccessibleCaret(foreground, rect, &notEditable);
+        valid = queryAccessibleCaret(foreground, rect, &notEditable, &activeEnd);
         if (valid)
             *source = 1;
         else if (!notEditable && element && (!webElement || inputState == InputState::Editable))
@@ -396,7 +438,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl queryCaret(int* x, int* y, int* he
         }
     }
     if (valid)
-        valid = alignMonacoCaret(element.Get(), rect, *source);
+        valid = alignMonacoCaret(element.Get(), rect, *source, activeEnd);
     RECT windowRect{};
     // 前台切换、窗口外矩形和最小化窗口的残留坐标全部作废。
     valid = valid && foreground == GetForegroundWindow() && !IsIconic(foreground) &&
