@@ -11,7 +11,7 @@ namespace mushimtip {
 // Chromium 系应用（VS Code / Chrome / Electron）按客户端进程下发 UIA web 树，
 // 原生 C++ 客户端只能拿到顶层窗口元素；实测 pwsh.exe / powershell.exe 宿主
 // 内的 UIA legacy 平面 API 能拿到完整树与光标矩形（详见 NOTES.md 2026-12-08
-// 第二轮调查）。本模块启动 script/helper.ps1（需 pwsh），经内存映射文件
+// 第二轮调查）。本模块启动 scripts/helper.ps1（需 pwsh），经内存映射文件
 // 交换数据：
 //   MushIMTip.Activity.MM（本进程写）：lastKeyTick / lastClickTick / heldMask /
 //     magic / shutdownFlag / mainPid —— 供 helper 自适应节流与退出检测。

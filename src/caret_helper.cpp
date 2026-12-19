@@ -8,7 +8,7 @@ namespace mushimtip {
 
 namespace {
 
-// 共享内存 magic（'TIMI'），与 script/helper.ps1 中的 $mushMagic 一致。
+// 共享内存 magic（'TIMI'），与 scripts/helper.ps1 中的 $mushMagic 一致。
 constexpr int kSharedMagic = 0x4D494D54;
 constexpr int kCaretMagic = 0x4D494D55;
 constexpr DWORD kCaretMapBytes = 10 * sizeof(int);

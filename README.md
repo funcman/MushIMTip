@@ -31,7 +31,7 @@
 2. **UI Automation**（`TextPattern2::GetCaretRange` + 包围矩形；不支持 TextPattern2 的 provider 回退到「选区 → 字符展开」）：Chrome/Edge/Electron、新版记事本、WPF 等自绘光标的应用
    - 焦点元素与 TextPattern 做**会话缓存**，只在焦点变化（UIA focus-changed 事件携带的元素，或前台切换）时重建，而不是每轮重新解析——把每轮的跨进程调用从 4-6 次降到 2 次
    - 焦点变化事件的 sender 元素比 `GetFocusedElement` 更可靠（后者在部分 Chromium 应用上只返回顶层窗口元素）
-3. **后台探测模块**（`MushIMTipCaret.dll` + `script/helper.ps1`，构建时部署到 exe 旁，需 PATH 或 scoop shims 中有 pwsh）：在独立 pwsh 中用 Windows SDK 类型化 COM 接口查询 IAccessible2 的光标偏移与字符位置，或明确请求 `TextPattern2Id` 后调用 `GetCaretRange`；只有零长度选区可用于字符范围回退，不直接把选区矩形当光标。探测线程启用 Per-Monitor V2 DPI 感知，结果为物理屏幕坐标。共享快照带前台窗口归属与序号校验，避免混读或沿用其他窗口坐标。仍使用 60/300ms 自适应节流，主程序退出时 helper 自动结束。
+3. **后台探测模块**（`MushIMTipCaret.dll` + `scripts/helper.ps1`，构建时部署到 exe 旁，需 PATH 或 scoop shims 中有 pwsh）：在独立 pwsh 中用 Windows SDK 类型化 COM 接口查询 IAccessible2 的光标偏移与字符位置，或明确请求 `TextPattern2Id` 后调用 `GetCaretRange`；只有零长度选区可用于字符范围回退，不直接把选区矩形当光标。探测线程启用 Per-Monitor V2 DPI 感知，结果为物理屏幕坐标。共享快照带前台窗口归属与序号校验，避免混读或沿用其他窗口坐标。仍使用 60/300ms 自适应节流，主程序退出时 helper 自动结束。
 4. **MSAA**（`AccessibleObjectFromWindow` + `OBJID_CARET` + `accLocation`）：传统应用的最后回退通道；Chromium/Electron 统一使用后台探测，不在原生 UIA、helper 与 MSAA 之间切换。
 
 **网页输入区域限制**：IAccessible2 通道要求可编辑状态，同时拒绝只读、禁用及不可见对象；Chromium 的 UIA 回退也须确认输入区域可编辑。普通网页正文、链接和按钮不会仅因存在文本插入点而显示提示，输入框和 `contenteditable` 编辑区仍可显示。
@@ -59,19 +59,20 @@ IME 状态通过 `ImmGetDefaultIMEWnd` + `WM_IME_CONTROL`（`IMC_GETOPENSTATUS` 
 ## 构建
 
 需要 Windows + CMake + Visual Studio（MSVC）。cmake 优先取 PATH，其次自动探测 Visual Studio 自带的 CMake。
+生成器由 vswhere 自动选择最新的**完整** VS 实例（如 Visual Studio 17 2022 / 18 2026；安装未完成或待重启的实例会被跳过），生成器或实例变化时自动清理 build/ 重新配置。
 
 ```powershell
-script\build.bat                # Release 构建（批处理入口，任何终端可用）
-script\build.bat Debug          # Debug 构建
-script\build.bat -Clean         # 清理后重新构建
-script\build.bat -CleanOnly     # 只清理不构建
+scripts\build.bat               # Release 构建（批处理入口，任何终端可用）
+scripts\build.bat Debug         # Debug 构建
+scripts\build.bat -Clean        # 清理后重新构建
+scripts\build.bat -CleanOnly    # 只清理不构建
 ```
 
 或直接调用 PowerShell 脚本（执行策略允许时）：
 
 ```powershell
-.\script\build.ps1              # Release 构建
-powershell -ExecutionPolicy Bypass -File script\build.ps1   # 策略受限时
+.\scripts\build.ps1             # Release 构建
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1  # 策略受限时
 ```
 
 产物：`bin\<Config>\MushIMTip.exe`、`MushIMTipCaret.dll`、`helper.ps1`，部署时三者须放在同一目录。
@@ -80,7 +81,7 @@ powershell -ExecutionPolicy Bypass -File script\build.ps1   # 策略受限时
 
 ```
 src/      源代码（main / ime / caret_uia / caret_msaa / caret_helper / input_monitor / debug_log / config / settings_dialog / tip_window）
-script/   构建脚本与 pwsh 辅助进程脚本（helper.ps1，构建时自动复制到 exe 旁）
+scripts/  构建脚本与 pwsh 辅助进程脚本（helper.ps1，构建时自动复制到 exe 旁）
 build/    CMake 构建目录（git 忽略）
 bin/      构建产物（git 忽略）
 ```

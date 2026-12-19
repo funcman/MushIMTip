@@ -41,7 +41,7 @@ Chromium（本机 VS Code 实测）按客户端进程下发 UIA web 树，判定
 可用的全功能客户端**。
 
 ### 若采用 helper 进程方案（2026-12-08 下午已实现，状态见下）
-- 实现：src/caret_helper.* + script/helper.ps1（CMake 自动部署到 exe 旁）。
+- 实现：src/caret_helper.* + scripts/helper.ps1（CMake 自动部署到 exe 旁）。
   - 主程序创建两个共享内存：Activity.MM（lastKeyTick/lastClickTick/heldMask/
     magic/shutdownFlag/mainPid）与 Caret.MM（magic/helperTick/valid/x/y/h）。
   - helper（pwsh -NoProfile）经 cmd /c start 分离启动，读 Activity 自适应节流

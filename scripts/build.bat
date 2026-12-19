@@ -3,10 +3,10 @@ rem =============================================================
 rem build.bat - batch wrapper for build.ps1
 rem
 rem Usage:
-rem   script\build.bat              Release build
-rem   script\build.bat Debug        Debug build
-rem   script\build.bat -Clean       clean and rebuild
-rem   script\build.bat -CleanOnly   clean only
+rem   scripts\build.bat             Release build
+rem   scripts\build.bat Debug       Debug build
+rem   scripts\build.bat -Clean      clean and rebuild
+rem   scripts\build.bat -CleanOnly  clean only
 rem
 rem All arguments are forwarded to build.ps1. Runs with
 rem -ExecutionPolicy Bypass so it works on Restricted systems.

@@ -4,7 +4,7 @@
 #
 # Directory layout:
 #   src/     Source code
-#   script/  Build scripts
+#   scripts/ Build scripts
 #   bin/     Build artifacts (executables)
 #   build/   CMake build directory
 #
@@ -57,7 +57,7 @@ add_dependencies(MushIMTip MushIMTipCaret)
 # helper.ps1 随 exe 部署（caret_helper 运行时在 exe 旁查找）。
 add_custom_command(TARGET MushIMTip POST_BUILD
 	COMMAND ${CMAKE_COMMAND} -E copy_if_different
-		${MUSHIMTIP_ROOT}/script/helper.ps1
+		${MUSHIMTIP_ROOT}/scripts/helper.ps1
 		$<TARGET_FILE_DIR:MushIMTip>/helper.ps1
 )
 
