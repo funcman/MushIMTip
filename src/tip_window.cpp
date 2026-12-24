@@ -13,11 +13,104 @@ constexpr int kTipOffsetX = 8; // gap between caret and tip
 constexpr int kTipOffsetY = 4;
 
 HFONT CreateTipFont(int pixelHeight) {
+    // 灰度抗锯齿而不是 ClearType：白字画在红 / 蓝底上，ClearType 的子像素彩边
+    // 一侧亮一侧暗，字看起来整体偏向一侧。
     return CreateFontW(-pixelHeight, 0, 0, 0, FW_SEMIBOLD,
                        FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                       CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+                       ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
                        L"Microsoft YaHei UI");
+}
+
+// 量出字形本身（墨迹）的外接框，相对基线原点（x 向右、y 向下）。
+// 做法：把字符画到一张临时 DIB 上再扫描像素。GetGlyphOutline 返回的单位和符号
+// 随 SDK、字号而变，直接量实际画出来的像素最可靠。
+bool MeasureInkBox(HDC hdc, wchar_t ch, int fontH, COLORREF bgColor, RECT* ink) {
+    const int size = fontH * 3 + 4;
+    const int ox = size / 2;
+    const int oy = size * 2 / 3;
+
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP dib = nullptr;
+    void* bits = nullptr;
+    if (mem) {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize        = sizeof(bmi.bmiHeader);
+        bmi.bmiHeader.biWidth       = size;
+        bmi.bmiHeader.biHeight      = -size; // top-down rows
+        bmi.bmiHeader.biPlanes      = 1;
+        bmi.bmiHeader.biBitCount    = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    }
+    ReleaseDC(nullptr, screen);
+    if (!mem || !dib || !bits) {
+        if (dib) DeleteObject(dib);
+        if (mem) DeleteDC(mem);
+        return false;
+    }
+    HGDIOBJ oldBitmap = SelectObject(mem, dib);
+    HGDIOBJ oldFont = SelectObject(mem, GetCurrentObject(hdc, OBJ_FONT));
+    // 底色与最终画面一致：抗锯齿的边缘权重随背景而变，量出来的框才和画出来的一样。
+    RECT all{ 0, 0, size, size };
+    HBRUSH brush = CreateSolidBrush(bgColor);
+    FillRect(mem, &all, brush);
+    DeleteObject(brush);
+    SetBkMode(mem, TRANSPARENT); // 否则字形所在的格子会被背景色填满，量出来的是格子不是墨迹
+    SetTextColor(mem, RGB(0xFF, 0xFF, 0xFF));
+    SetTextAlign(mem, TA_LEFT | TA_BASELINE);
+    ExtTextOutW(mem, ox, oy, 0, nullptr, &ch, 1, nullptr);
+
+    // 与底色相差超过 5% 覆盖度的像素算墨迹，忽略极淡的抗锯齿边缘。
+    const int bgR = GetRValue(bgColor), bgG = GetGValue(bgColor), bgB = GetBValue(bgColor);
+    int headroom = 255 - bgR;
+    if (255 - bgG > headroom) headroom = 255 - bgG;
+    if (255 - bgB > headroom) headroom = 255 - bgB;
+    const int threshold = headroom / 20;
+    int left = size, top = size, right = -1, bottom = -1;
+    const auto* px = static_cast<const BYTE*>(bits);
+    for (int y = 0; y < size; ++y) {
+        const BYTE* row = px + static_cast<size_t>(y) * size * 4;
+        for (int x = 0; x < size; ++x) {
+            const BYTE b = row[x * 4], g = row[x * 4 + 1], r = row[x * 4 + 2];
+            const int dr = r - bgR, dg = g - bgG, db = b - bgB;
+            if ((dr < 0 ? -dr : dr) > threshold || (dg < 0 ? -dg : dg) > threshold ||
+                (db < 0 ? -db : db) > threshold) {
+                if (x < left)   left = x;
+                if (x > right)  right = x;
+                if (y < top)    top = y;
+                if (y > bottom) bottom = y;
+            }
+        }
+    }
+
+    SelectObject(mem, oldFont);
+    SelectObject(mem, oldBitmap);
+    DeleteObject(dib);
+    DeleteDC(mem);
+
+    if (right < 0)
+        return false;
+    *ink = RECT{ left - ox, top - oy, right + 1 - ox, bottom + 1 - oy };
+    return true;
+}
+
+// 把单个字符的墨迹框（字形本身的外接矩形）居中画进 w×h 的区域。
+// DrawText 的 DT_CENTER / DT_VCENTER 居中的是步进宽度和行高，字形在两者里都有
+// 偏移，字符越大偏得越多。
+void DrawGlyphCentered(HDC hdc, wchar_t ch, int w, int h, int fontH, COLORREF bgColor) {
+    RECT ink{};
+    if (!MeasureInkBox(hdc, ch, fontH, bgColor, &ink)) {
+        RECT rc{ 0, 0, w, h };
+        DrawTextW(hdc, &ch, 1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+    // 奇偶差 1 像素时向下取整：字形略偏上 / 偏左，半像素。
+    const int x = (w - (ink.right - ink.left)) / 2 - ink.left;
+    const int y = (h - (ink.bottom - ink.top)) / 2 - ink.top;
+    SetTextAlign(hdc, TA_LEFT | TA_BASELINE);
+    ExtTextOutW(hdc, x, y, 0, nullptr, &ch, 1, nullptr);
 }
 
 } // namespace
@@ -172,11 +265,12 @@ void TipWindow::Render() {
     RoundRect(m_memDC, rc.left, rc.top, rc.right - 1, rc.bottom - 1,
               Scale(6), Scale(6));
 
-    const wchar_t* text = chinese ? L"中" : L"英";
+    // 大写锁定时两种状态都显示 “A”；否则中文显示 “中”，英文显示 “英”。
+    const wchar_t ch = m_capsLock ? L'A' : (chinese ? L'中' : L'英');
     SetBkMode(m_memDC, TRANSPARENT);
     SetTextColor(m_memDC, RGB(0xFF, 0xFF, 0xFF));
     HGDIOBJ oldFont = m_font ? SelectObject(m_memDC, m_font) : nullptr;
-    DrawTextW(m_memDC, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawGlyphCentered(m_memDC, ch, m_bufW, m_bufH, m_fontH, bgColor);
 
     if (oldFont) SelectObject(m_memDC, oldFont);
     SelectObject(m_memDC, oldPen);
@@ -214,7 +308,7 @@ void TipWindow::Render() {
     m_rendered = true;
 }
 
-void TipWindow::ShowState(ImeState state, const CaretPos& caret) {
+void TipWindow::ShowState(ImeState state, bool capsLock, const CaretPos& caret) {
     if (!m_hwnd)
         return;
 
@@ -247,8 +341,9 @@ void TipWindow::ShowState(ImeState state, const CaretPos& caret) {
         if (y < wa.top)   y = wa.top;
     }
 
-    const bool stateChanged = !m_rendered || m_state != state;
+    const bool stateChanged = !m_rendered || m_state != state || m_capsLock != capsLock;
     m_state = state;
+    m_capsLock = capsLock;
     if (EnsureBuffers(w, h) && stateChanged)
         Render();
 

@@ -24,9 +24,9 @@ public:
     // 应用外观配置（颜色 / 不透明度 / 缩放 / 是否跟随光标高度），立即重绘。
     void ApplyConfig(const Config& config);
 
-    // Shows/moves the tip next to the caret; re-renders only when the state
-    // or the size changed.
-    void ShowState(ImeState state, const CaretPos& caret);
+    // Shows/moves the tip next to the caret; re-renders only when the state,
+    // the Caps Lock state or the size changed.
+    void ShowState(ImeState state, bool capsLock, const CaretPos& caret);
     void Hide();
 
     bool IsCreated() const { return m_hwnd != nullptr; }
@@ -46,6 +46,7 @@ private:
     HFONT     m_font = nullptr;
     int       m_fontH = 0;     // 当前字体的像素高度
     ImeState  m_state = ImeState::English;
+    bool      m_capsLock = false; // Caps Lock（大写锁定）是否开启
     bool      m_rendered = false; // DIB holds a frame for the current state
 
     // 外观配置（来自 Config，ApplyConfig 写入）

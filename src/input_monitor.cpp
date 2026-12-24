@@ -10,6 +10,8 @@ namespace {
 std::atomic<DWORD> g_lastKeyTick{0};
 std::atomic<DWORD> g_lastClickTick{0};
 std::atomic<ULONG> g_heldMask{0};
+std::atomic<ULONG> g_capsPresses{0};
+std::atomic<bool>  g_keyboardHooked{false};
 
 void NoteKey()   { g_lastKeyTick.store(GetTickCount(), std::memory_order_relaxed); }
 void NoteClick() { g_lastClickTick.store(GetTickCount(), std::memory_order_relaxed); }
@@ -17,8 +19,11 @@ void NoteClick() { g_lastClickTick.store(GetTickCount(), std::memory_order_relax
 LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wParam, LPARAM lParam) {
     if (code == HC_ACTION) {
         const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
-        if (info && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN))
+        if (info && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
             NoteKey();
+            if (info->vkCode == VK_CAPITAL)
+                g_capsPresses.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     return CallNextHookEx(nullptr, code, wParam, lParam);
 }
@@ -48,6 +53,8 @@ DWORD WINAPI HookThreadProc(void* /*param*/) {
     // serviced promptly and system-wide input is never delayed by us.
     HHOOK keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, &LowLevelKeyboardProc,
                                            GetModuleHandleW(nullptr), 0);
+    if (keyboardHook)
+        g_keyboardHooked.store(true, std::memory_order_relaxed);
     HHOOK mouseHook = SetWindowsHookExW(WH_MOUSE_LL, &LowLevelMouseProc,
                                         GetModuleHandleW(nullptr), 0);
 
@@ -73,6 +80,8 @@ void Start() {
 DWORD LastKeyboardTick() { return g_lastKeyTick.load(std::memory_order_relaxed); }
 DWORD LastClickTick()    { return g_lastClickTick.load(std::memory_order_relaxed); }
 bool  MouseButtonsHeld() { return g_heldMask.load(std::memory_order_relaxed) != 0; }
+ULONG CapsLockPressCount()    { return g_capsPresses.load(std::memory_order_relaxed); }
+bool  KeyboardHookInstalled() { return g_keyboardHooked.load(std::memory_order_relaxed); }
 
 } // namespace input_monitor
 } // namespace mushimtip

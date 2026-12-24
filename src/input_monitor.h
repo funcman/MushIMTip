@@ -25,5 +25,11 @@ DWORD LastClickTick();
 // makes the whole desktop feel sluggish, so callers drop to a slow cadence.
 bool MouseButtonsHeld();
 
+// 钩子观察到的 Caps Lock 键按下累计次数（只增不减）。
+ULONG CapsLockPressCount();
+
+// 键盘钩子是否安装成功。
+bool KeyboardHookInstalled();
+
 } // namespace input_monitor
 } // namespace mushimtip

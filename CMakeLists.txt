@@ -39,6 +39,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${MUSHIMTIP_ROOT}/bin)
 add_executable(MushIMTip WIN32
 	src/main.cpp
 	src/ime.cpp
+	src/caps_lock.cpp
 	src/caret_uia.cpp
 	src/caret_msaa.cpp
 	src/caret_helper.cpp

@@ -4,6 +4,7 @@
 
 #include <iterator>
 
+#include "caps_lock.h"
 #include "config.h"
 #include "debug_log.h"
 #include "ime.h"
@@ -168,7 +169,7 @@ void Poll() {
 
     // 廉价通道：系统光标（GetGUIThreadInfo），每轮都查。
     if (CaretPos caret = QueryCaretPosSystem(); caret.valid) {
-        g_tip.ShowState(QueryImeState(), caret);
+        g_tip.ShowState(QueryImeState(), CapsLockOn(), caret);
         return;
     }
 
@@ -178,7 +179,7 @@ void Poll() {
         return;
 
     if (CaretPos caret = QueryCaretPosRemote(); caret.valid) {
-        g_tip.ShowState(QueryImeState(), caret);
+        g_tip.ShowState(QueryImeState(), CapsLockOn(), caret);
         DebugLog(L"[poll] remote caret x=%ld y=%ld h=%d",
                  caret.anchor.x, caret.anchor.y, caret.height);
     } else {

@@ -140,3 +140,16 @@ UIA/MSAA 客户端全部走不通**，实测证据（`build/probe/` 下 probe1-1
 - 在 DSH 沙箱内：用 `pwsh & exe` 启动 GUI 常驻程序（Start-Process 会挂死会话）；
   构建脚本用 `-ExecutionPolicy Bypass`；pwsh 不在 PATH，用
   `(Get-Process -Id $PID).Path` 取当前 PowerShell。
+
+### 2026-12-24 补充
+- 沙箱内 `cmake --build --parallel`（即 `script\build.ps1` 的构建步骤）会在
+  "Checking Build System" 处以 exit 1 失败且没有任何错误信息；改用
+  `cmake --build build --config Release -- /m:1 /nodeReuse:false` 可正常构建。
+- 沙箱内 `SendInput` 注入的按键不会到达系统：`SendInput` 返回成功，但低级键盘
+  钩子收不到事件，异步键盘状态也不变。因此无法在沙箱里模拟按键做测试。
+- 实测（用户反馈）：`GetAsyncKeyState(VK_CAPITAL)` 的低位是“自上次读取以来是否
+  按下”，读一次就清零，轮询只会闪一下，不能表示 Caps Lock 开关状态。已改为
+  `src/caps_lock.cpp`：低级键盘钩子计数（每按一次翻转）+ 新建线程读 `GetKeyState`
+  采样（取初始状态、纠正钩子看不到的按下）；采样器报告过“开”之后才用于纠正。
+  沙箱内无法模拟按键（见上一条），跟踪逻辑另用临时探针做了状态机模拟验证
+  （探针未入库）。
